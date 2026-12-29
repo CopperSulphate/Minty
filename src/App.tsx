@@ -13,7 +13,9 @@ import {
   exportTextFile,
   tryBiometricUnlock,
   updateNativeStatusBar,
-  initNativeShell
+  initNativeShell,
+  closeExternalBrowser,
+  NATIVE_OAUTH_REDIRECT
 } from './lib/platform';
 import { CloudSyncCard } from './components/CloudSyncCard';
 import {
@@ -1056,10 +1058,35 @@ export default function App() {
     updateNativeStatusBar(isDark);
   }, [isDark]);
 
-  // Register Android hardware back button listener once on mount
+  // Register Android hardware back button & OAuth deep-link listener once on mount
   useEffect(() => {
     let cleanup = () => {};
-    initNativeShell(() => backHandlerRef.current()).then((fn) => {
+    const handleDeepLink = async (rawUrl) => {
+      if (!rawUrl || !rawUrl.startsWith(NATIVE_OAUTH_REDIRECT) || !supabase) return;
+      await closeExternalBrowser();
+      try {
+        const parsed = new URL(rawUrl);
+        const code = parsed.searchParams.get('code');
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        if (code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) throw error;
+          showToast('Signed in — syncing Minty');
+        } else if (accessToken && refreshToken) {
+          const { error } = await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken
+          });
+          if (error) throw error;
+          showToast('Signed in — syncing Minty');
+        }
+      } catch {
+        showToast('Could not finish sign-in. Please try again.', 'error');
+      }
+    };
+    initNativeShell(() => backHandlerRef.current(), handleDeepLink).then((fn) => {
       cleanup = fn;
     });
     return () => {

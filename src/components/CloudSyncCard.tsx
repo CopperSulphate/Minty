@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { isNativePlatform } from '../lib/platform';
+import { isNativePlatform, NATIVE_OAUTH_REDIRECT, openExternalUrl } from '../lib/platform';
 
 interface CloudSyncCardProps {
   ui: any;
@@ -59,13 +59,25 @@ export function CloudSyncCard({
     setInlineErr('');
     setOauthBusy(provider);
     try {
-      const redirectTo =
-        typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : undefined;
-      const { error } = await supabase.auth.signInWithOAuth({
+      const native = isNativePlatform();
+      const redirectTo = native
+        ? NATIVE_OAUTH_REDIRECT
+        : typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : undefined;
+      const { data, error } = await supabase.auth.signInWithOAuth({
         provider,
-        options: { redirectTo }
+        options: {
+          redirectTo,
+          skipBrowserRedirect: native
+        }
       });
       if (error) throw error;
+      if (native && data?.url) {
+        await openExternalUrl(data.url);
+        // Release busy spinner once external Chrome Custom Tab opens
+        setOauthBusy(null);
+      }
     } catch (err: any) {
       const label = provider === 'google' ? 'Google' : 'GitHub';
       const raw = err?.message || '';
@@ -226,34 +238,30 @@ export function CloudSyncCard({
         </button>
       </form>
 
-      {!isNativePlatform() && (
-        <>
-          <div className="flex items-center gap-2">
-            <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
-            <span className={`text-[10px] font-semibold uppercase tracking-wider ${ui.muted}`}>or continue with</span>
-            <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { id: 'google' as const, label: 'Google', icon: <GoogleIcon /> },
-              { id: 'github' as const, label: 'GitHub', icon: <GithubIcon /> }
-            ].map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                disabled={busy || oauthBusy !== null}
-                onClick={() => handleOAuth(p.id)}
-                className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${ui.border} ${
-                  ui.isDark ? 'bg-[#0E2B21] hover:border-[#7EE2B8]' : 'bg-white hover:border-[#0F3D2E]'
-                }`}
-              >
-                {p.icon}
-                <span>{oauthBusy === p.id ? '...' : p.label}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+      <div className="flex items-center gap-2">
+        <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
+        <span className={`text-[10px] font-semibold uppercase tracking-wider ${ui.muted}`}>or continue with</span>
+        <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          { id: 'google' as const, label: 'Google', icon: <GoogleIcon /> },
+          { id: 'github' as const, label: 'GitHub', icon: <GithubIcon /> }
+        ].map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            disabled={busy || oauthBusy !== null}
+            onClick={() => handleOAuth(p.id)}
+            className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${ui.border} ${
+              ui.isDark ? 'bg-[#0E2B21] hover:border-[#7EE2B8]' : 'bg-white hover:border-[#0F3D2E]'
+            }`}
+          >
+            {p.icon}
+            <span>{oauthBusy === p.id ? '...' : p.label}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

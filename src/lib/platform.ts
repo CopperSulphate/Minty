@@ -1,6 +1,30 @@
 import { Capacitor } from '@capacitor/core';
 
 export const isNativePlatform = () => Capacitor.isNativePlatform();
+export const NATIVE_OAUTH_REDIRECT = 'com.minty.app://auth-callback';
+
+export async function openExternalUrl(url: string) {
+  if (isNativePlatform()) {
+    try {
+      const { Browser } = await import('@capacitor/browser');
+      await Browser.open({ url, presentationStyle: 'popover' });
+      return;
+    } catch {
+      // fall through to window.open
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function closeExternalBrowser() {
+  if (!isNativePlatform()) return;
+  try {
+    const { Browser } = await import('@capacitor/browser');
+    await Browser.close();
+  } catch {
+    // ignore
+  }
+}
 
 export async function exportTextFile(filename: string, content: string, mimeType: string): Promise<boolean> {
   if (isNativePlatform()) {
@@ -95,7 +119,10 @@ export async function updateNativeStatusBar(isDark: boolean) {
   }
 }
 
-export async function initNativeShell(onBackPressed: () => boolean) {
+export async function initNativeShell(
+  onBackPressed: () => boolean,
+  onDeepLink?: (url: string) => void
+) {
   if (!isNativePlatform()) return () => {};
   try {
     const [{ App: CapApp }, { SplashScreen }] = await Promise.all([
@@ -104,15 +131,31 @@ export async function initNativeShell(onBackPressed: () => boolean) {
     ]);
     await SplashScreen.hide().catch(() => undefined);
 
-    const listener = await CapApp.addListener('backButton', ({ canGoBack }) => {
+    const backListener = await CapApp.addListener('backButton', ({ canGoBack }) => {
       const handled = onBackPressed();
       if (!handled && !canGoBack) {
         CapApp.exitApp();
       }
     });
 
+    const urlListener = onDeepLink
+      ? await CapApp.addListener('appUrlOpen', ({ url }) => {
+          if (url) onDeepLink(url);
+        })
+      : null;
+
+    // Also handle cold-start launch via deep link
+    if (onDeepLink) {
+      CapApp.getLaunchUrl()
+        .then((res) => {
+          if (res?.url) onDeepLink(res.url);
+        })
+        .catch(() => undefined);
+    }
+
     return () => {
-      listener.remove();
+      backListener.remove();
+      urlListener?.remove();
     };
   } catch {
     return () => {};

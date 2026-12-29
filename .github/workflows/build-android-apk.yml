@@ -63,6 +63,29 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Register OAuth deep-link intent filter
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest_path.read_text(encoding="utf-8")
+          if 'android:scheme="com.minty.app"' not in text:
+              intent_block = """            <intent-filter>
+                  <action android:name="android.intent.action.VIEW" />
+                  <category android:name="android.intent.category.DEFAULT" />
+                  <category android:name="android.intent.category.BROWSABLE" />
+                  <data android:scheme="com.minty.app" android:host="auth-callback" />
+              </intent-filter>
+          """
+              if "</activity>" not in text:
+                  raise RuntimeError("Could not find </activity> in AndroidManifest.xml")
+              text = text.replace("</activity>", intent_block + "        </activity>", 1)
+              manifest_path.write_text(text, encoding="utf-8")
+              print("Registered com.minty.app://auth-callback deep link")
+          else:
+              print("Deep link already registered")
+          PY
+
       - name: Apply Minty launcher icons & splash screen
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
