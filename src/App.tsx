@@ -248,21 +248,31 @@ function getHorizonGuidance(key) {
   return 'Suited for long-term inflation-beating compounding (Diversified Equity Index / Large & Midcap SIP) with periodic rebalancing.';
 }
 
+function clampDayForMonth(day, year, monthZeroIndexed) {
+  const daysInMonth = new Date(year, monthZeroIndexed + 1, 0).getDate();
+  return Math.min(daysInMonth, Math.max(1, Number(day) || 1));
+}
+
 function getDaysUntilSalary(salaryDay) {
   const now = new Date();
-  const day = Math.min(28, Math.max(1, Number(salaryDay) || 1));
-  const target = new Date(now.getFullYear(), now.getMonth(), day);
-  if (target <= now) {
-    target.setMonth(target.getMonth() + 1);
+  const desiredDay = Math.min(31, Math.max(1, Number(salaryDay) || 1));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let targetDay = clampDayForMonth(desiredDay, now.getFullYear(), now.getMonth());
+  let target = new Date(now.getFullYear(), now.getMonth(), targetDay);
+  if (target <= today) {
+    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    targetDay = clampDayForMonth(desiredDay, nextMonth.getFullYear(), nextMonth.getMonth());
+    target = new Date(nextMonth.getFullYear(), nextMonth.getMonth(), targetDay);
   }
-  const diffMs = target.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffMs = target.getTime() - today.getTime();
   return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
 }
 
 function isDueBeforeSalary(dueDay, salaryDay) {
-  const nowDay = new Date().getDate();
-  const d = Math.min(28, Math.max(1, Number(dueDay) || 1));
-  const s = Math.min(28, Math.max(1, Number(salaryDay) || 1));
+  const now = new Date();
+  const nowDay = now.getDate();
+  const d = clampDayForMonth(Math.min(31, Math.max(1, Number(dueDay) || 1)), now.getFullYear(), now.getMonth());
+  const s = clampDayForMonth(Math.min(31, Math.max(1, Number(salaryDay) || 1)), now.getFullYear(), now.getMonth());
   if (nowDay < s) {
     return d >= nowDay && d < s;
   }
@@ -1673,7 +1683,7 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
   };
 
   const finish = () => {
-    const sDay = Math.min(28, Math.max(1, Number(salaryDayDraft) || 1));
+    const sDay = Math.min(31, Math.max(1, Number(salaryDayDraft) || 1));
     onComplete({
       name: name.trim(),
       monthlyIncome: Math.max(0, Number(incomeDraft) || 0),
@@ -1713,7 +1723,7 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
             <div>
               <h2 className="text-2xl font-extrabold tracking-tight">Calm, local-first personal finance.</h2>
               <p className={`text-sm mt-2 leading-relaxed ${ui.muted}`}>
-                Your records live strictly inside this browser’s local storage (<code className="font-mono text-xs">minty_os_v3</code>). No cloud database, no tracking, no pre-filled dummy data.
+                Your records stay private on this device with no tracking and no pre-filled dummy data. Optional cloud sync is available anytime in Settings.
               </p>
             </div>
 
@@ -1779,15 +1789,15 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
                 />
               </div>
               <div>
-                <label className={`text-xs font-semibold block mb-1 ${ui.muted}`}>Salary day (1–28)</label>
+                <label className={`text-xs font-semibold block mb-1 ${ui.muted}`}>Salary day (1–31)</label>
                 <input
                   type="text"
                   inputMode="numeric"
                   value={salaryDayDraft}
-                  onChange={(e) => setSalaryDayDraft(e.target.value.replace(/[^0-9]/g, ''))}
+                  onChange={(e) => setSalaryDayDraft(e.target.value.replace(/[^0-9]/g, '').slice(0, 2))}
                   onBlur={() => {
                     if (salaryDayDraft !== '') {
-                      setSalaryDayDraft(String(Math.min(28, Math.max(1, Number(salaryDayDraft) || 1))));
+                      setSalaryDayDraft(String(Math.min(31, Math.max(1, Number(salaryDayDraft) || 1))));
                     }
                   }}
                   placeholder="e.g. 1"
@@ -2623,7 +2633,7 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
       startDate: form.startDate || getCurrentYYYYMM(),
       tenureMonths: Math.max(1, Number(form.tenureMonths)),
       completedMonths: Math.max(0, Number(form.completedMonths) || 0),
-      dueDay: Math.min(28, Math.max(1, Number(form.dueDay) || 1)),
+      dueDay: Math.min(31, Math.max(1, Number(form.dueDay) || 1)),
       principal: form.principal !== '' ? Number(form.principal) : null,
       annualRate: form.annualRate !== '' ? Number(form.annualRate) : null
     };
@@ -2648,7 +2658,7 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
           <input type="month" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`} />
           <input type="text" inputMode="numeric" placeholder="Tenure (months)" value={form.tenureMonths} onChange={(e) => setForm({ ...form, tenureMonths: e.target.value.replace(/[^0-9]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} required />
           <input type="text" inputMode="numeric" placeholder="Completed months" value={form.completedMonths} onChange={(e) => setForm({ ...form, completedMonths: e.target.value.replace(/[^0-9]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
-          <input type="text" inputMode="numeric" placeholder="Due day (1–28)" value={form.dueDay} onChange={(e) => setForm({ ...form, dueDay: e.target.value.replace(/[^0-9]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
+          <input type="text" inputMode="numeric" placeholder="Due day (1–31)" value={form.dueDay} onChange={(e) => setForm({ ...form, dueDay: e.target.value.replace(/[^0-9]/g, '').slice(0, 2) })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <input type="text" inputMode="numeric" placeholder="Principal ₹ (optional)" value={form.principal} onChange={(e) => setForm({ ...form, principal: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <input type="text" inputMode="decimal" placeholder="Annual Rate % (optional)" value={form.annualRate} onChange={(e) => setForm({ ...form, annualRate: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <button type="submit" className={`sm:col-span-2 lg:col-span-4 py-2.5 rounded-xl text-xs ${ui.cta}`}>Save EMI</button>
@@ -3746,8 +3756,8 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
           >
             {shareContext ? 'Context: ON' : 'Context: OFF'}
           </button>
-          <button onClick={() => setReviewOpen((v) => !v)} className={`px-2.5 py-1 rounded-full ${ui.surface}`}>
-            Review Data
+          <button onClick={() => setReviewOpen((v) => !v)} className={`px-2.5 py-1 rounded-full ${reviewOpen ? ui.cta : ui.surface}`}>
+            What AI sees
           </button>
           <button
             onClick={() => setOfflineMode((v) => !v)}
@@ -3770,11 +3780,40 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         </div>
       </div>
 
-      {/* Review Shared Data Drawer */}
+      {/* Friendly Summary Drawer (No Raw JSON) */}
       {reviewOpen && (
-        <div className={`px-5 py-3 border-b text-[11px] font-mono overflow-x-auto shrink-0 ${ui.border} ${ui.surface}`}>
-          <p className="font-sans font-bold mb-1">Exact summary shared with Minty AI when Context is ON:</p>
-          <pre className="whitespace-pre-wrap break-words">{JSON.stringify(contextSnapshot, null, 2)}</pre>
+        <div className={`px-4 sm:px-5 py-3 border-b max-h-52 overflow-y-auto shrink-0 ${ui.border} ${ui.surface}`}>
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-[11px] font-bold">
+              {shareContext ? `Shared with Minty AI for ${selectedMonth}:` : 'Context is OFF — Minty AI cannot see your numbers.'}
+            </p>
+            <button onClick={() => setReviewOpen(false)} className={`p-1 rounded-full ${ui.muted}`} aria-label="Close summary">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {shareContext && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 text-[11px]">
+              {[
+                { label: 'Bank Balance', val: formatINR(contextSnapshot.bankBalanceINR, hideBalances) },
+                { label: 'Safe to Spend', val: formatINR(contextSnapshot.safeToSpendINR, hideBalances) },
+                { label: 'Take-Home', val: formatINR(contextSnapshot.monthlyTakeHomeINR, hideBalances) },
+                { label: 'Net Worth', val: formatINR(contextSnapshot.netWorthINR, hideBalances) },
+                { label: 'Income', val: formatINR(contextSnapshot.monthIncomeINR, hideBalances) },
+                { label: 'Expenses', val: formatINR(contextSnapshot.monthExpensesINR, hideBalances) },
+                { label: 'Investments', val: formatINR(contextSnapshot.monthInvestmentsINR, hideBalances) },
+                { label: 'Surplus', val: formatINR(contextSnapshot.monthSurplusINR, hideBalances) },
+                { label: 'Savings Rate', val: `${contextSnapshot.savingsRatePct}%` },
+                { label: 'Emergency Cash', val: `${formatINR(contextSnapshot.emergencyCashINR, hideBalances)} (${contextSnapshot.emergencyMonthsCovered} mo)` },
+                { label: 'Active EMIs', val: `${contextSnapshot.activeEmisCount} · ${formatINR(contextSnapshot.monthlyEmiINR, hideBalances)}/mo` },
+                { label: 'Goals Tracked', val: `${contextSnapshot.goalsCount}` }
+              ].map((item) => (
+                <div key={item.label} className={`rounded-xl px-2.5 py-2 border ${ui.border} ${ui.isDark ? 'bg-[#0E2B21]' : 'bg-white'}`}>
+                  <p className={`text-[10px] font-medium ${ui.muted}`}>{item.label}</p>
+                  <p className="font-bold tabular-nums mt-0.5 truncate">{item.val}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -4375,8 +4414,8 @@ function SettingsModal({
               <input type="text" inputMode="numeric" defaultValue={data.profile.monthlyBuffer || ''} onBlur={(e) => updateProfile({ monthlyBuffer: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
             </div>
             <div>
-              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Salary Day (1–28)</label>
-              <input type="text" inputMode="numeric" defaultValue={data.profile.salaryDay || 1} onBlur={(e) => updateProfile({ salaryDay: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Salary Day (1–31)</label>
+              <input type="text" inputMode="numeric" defaultValue={data.profile.salaryDay || 1} onBlur={(e) => updateProfile({ salaryDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
             </div>
             <div>
               <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Essential Fallback (₹)</label>
