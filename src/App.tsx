@@ -1721,9 +1721,9 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
         {step === 0 && (
           <div className="space-y-5 animate-minty-fade">
             <div>
-              <h2 className="text-2xl font-extrabold tracking-tight">Calm, local-first personal finance.</h2>
+              <h2 className="text-2xl font-extrabold tracking-tight">Track your money with clarity.</h2>
               <p className={`text-sm mt-2 leading-relaxed ${ui.muted}`}>
-                Your records stay private on this device with no tracking and no pre-filled dummy data. Optional cloud sync is available anytime in Settings.
+                See what’s safe to spend, follow your goals, and keep everything private on your device—with optional sync across phone and laptop.
               </p>
             </div>
 
@@ -1772,8 +1772,8 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
         {step === 1 && (
           <div className="space-y-4 animate-minty-fade">
             <div>
-              <h2 className="text-xl font-extrabold tracking-tight">Monthly baseline (optional)</h2>
-              <p className={`text-xs mt-1 ${ui.muted}`}>Leave any field blank — you can edit everything anytime in Settings.</p>
+              <h2 className="text-xl font-extrabold tracking-tight">Your monthly numbers (optional)</h2>
+              <p className={`text-xs mt-1 ${ui.muted}`}>Skip anything you like — you can update these anytime in Settings.</p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1833,7 +1833,7 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
                   inputMode="numeric"
                   value={essentialDraft}
                   onChange={(e) => setEssentialDraft(e.target.value.replace(/[^0-9.]/g, ''))}
-                  placeholder="Used for Emergency Fund target until you log real essentials"
+                  placeholder="Estimated monthly essentials for your Emergency Fund"
                   className={`w-full px-3.5 py-2.5 rounded-2xl text-sm tabular-nums focus:outline-none ${ui.input}`}
                 />
               </div>
@@ -1853,21 +1853,21 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
         {step === 2 && (
           <div className="space-y-5 animate-minty-fade">
             <div>
-              <h2 className="text-xl font-extrabold tracking-tight">Ready to start clean.</h2>
+              <h2 className="text-xl font-extrabold tracking-tight">You’re all set.</h2>
               <p className={`text-xs mt-1 leading-relaxed ${ui.muted}`}>
-                You’ll open a fresh workspace with empty states ready for your first transaction, SIP, or goal — or restore an existing Minty backup.
+                Start fresh by adding your first expense, investment, or goal—or bring back an existing Minty backup.
               </p>
             </div>
 
             <button onClick={finish} className={`w-full py-3.5 rounded-2xl text-sm active:scale-[0.98] transition ${ui.cta}`}>
-              Launch Minty Workspace
+              Open Minty
             </button>
 
             <button
               onClick={() => fileRef.current?.click()}
               className={`w-full py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition ${ui.surface}`}
             >
-              <Upload className="w-4 h-4" /> Restore from .json Backup
+              <Upload className="w-4 h-4" /> Restore backup
             </button>
             <input ref={fileRef} type="file" accept=".json" onChange={handleFile} className="hidden" />
 

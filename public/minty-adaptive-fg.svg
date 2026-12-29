@@ -1,0 +1,11 @@
+<svg width="432" height="432" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Minty adaptive foreground">
+  <g transform="translate(21 21) scale(0.66)">
+    <path d="M27 72 C 18 52, 32 25, 70 26 C 72 56, 48 76, 27 72 Z" fill="#7EE2B8" />
+    <path d="M21 79 L29 70" stroke="#7EE2B8" stroke-width="4.2" stroke-linecap="round" />
+    <path d="M26 73 L43 53 L50 58 L69 27" stroke="#0F3D2E" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M43 53 L35 39" stroke="#0F3D2E" stroke-width="3.1" stroke-linecap="round" />
+    <path d="M50 58 L61 55" stroke="#0F3D2E" stroke-width="3.1" stroke-linecap="round" />
+    <path d="M59 42 L51 31" stroke="#0F3D2E" stroke-width="3.1" stroke-linecap="round" />
+    <circle cx="77" cy="19" r="5.5" fill="#F2B134" />
+  </g>
+</svg>
