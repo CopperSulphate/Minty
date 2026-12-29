@@ -380,10 +380,11 @@ export function sliceSeriesForPeriod(points: PricePoint[], period: PeriodKey): P
 export function formatUnitPrice(price: number, currency = 'INR', hide = false): string {
   if (hide) return currency === 'USD' ? '$•••' : '₹•••';
   if (!Number.isFinite(price)) return '—';
+  const sign = price < 0 ? '-' : '';
   const symbol = currency === 'USD' ? '$' : '₹';
-  return `${symbol}${price.toLocaleString('en-IN', {
+  return `${sign}${symbol}${Math.abs(price).toLocaleString('en-IN', {
     minimumFractionDigits: 2,
-    maximumFractionDigits: price < 100 ? 3 : 2
+    maximumFractionDigits: Math.abs(price) < 100 ? 3 : 2
   })}`;
 }
 

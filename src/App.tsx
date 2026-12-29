@@ -29,6 +29,14 @@ import { getByokGeminiKey, setByokGeminiKey, invokeByokGemini, testByokGeminiKey
 import { parseCsvTransactions } from './lib/csvImport';
 import { searchMutualFunds } from './lib/mfApi';
 import { HoldingDetailModal } from './components/HoldingDetailModal';
+import { MultiLineTimelineChart } from './components/MultiLineTimelineChart';
+import { SipBacktestPanel } from './components/SipBacktestPanel';
+import {
+  TIMELINE_PERIODS,
+  buildPortfolioTimeline,
+  getHoldingColor,
+  getTotalColor
+} from './lib/portfolioMath';
 import {
   searchStockSymbols,
   fetchHoldingSeries,
@@ -3148,7 +3156,7 @@ function InvestView({ ui, data, setData, metrics, hideBalances, subTab, setSubTa
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Invest</h1>
-          <p className={`text-xs sm:text-sm ${ui.muted}`}>Holdings, blur-safe Step-Up SIP Studio, Goals & Emergency Fund</p>
+          <p className={`text-xs sm:text-sm ${ui.muted}`}>Portfolio timeline, multi-stock SIP backtest, Goals &amp; Emergency Fund</p>
         </div>
         <div className={`inline-flex p-1 rounded-full overflow-x-auto max-w-full ${ui.surface}`}>
           {tabs.map((t) => (
@@ -3203,6 +3211,8 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
   });
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [selectedHoldingId, setSelectedHoldingId] = useState(null);
+  const [timelinePeriod, setTimelinePeriod] = useState('1Y');
+  const [timelineMode, setTimelineMode] = useState('value');
 
   const isLinkableType = form.type === 'Mutual Funds' || form.type === 'Stocks' || form.type === 'ETFs';
   const linkedInvestments = useMemo(
@@ -3389,6 +3399,42 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
     ? (data.investments || []).find((x) => x.id === selectedHoldingId) || null
     : null;
 
+  const portfolioTimeline = useMemo(() => {
+    const items = (data.investments || [])
+      .map((inv) => {
+        const k = holdingMarketKey(inv);
+        const s = k ? quotes[k] : null;
+        const u = Number(inv.units) || 0;
+        return s && u > 0 ? { id: inv.id, name: inv.name, units: u, series: s } : null;
+      })
+      .filter(Boolean);
+    return buildPortfolioTimeline(items, timelinePeriod);
+  }, [data.investments, quotes, timelinePeriod]);
+
+  const timelineSeries = useMemo(() => {
+    if (!portfolioTimeline) return [];
+    const totalColor = getTotalColor(Boolean(ui.isDark));
+    const isPct = timelineMode === 'pct';
+    return [
+      {
+        id: '__total__',
+        label: 'Total Portfolio',
+        color: totalColor,
+        values: isPct ? portfolioTimeline.totalPcts : portfolioTimeline.totalValuesINR,
+        kind: 'total',
+        defaultVisible: true
+      },
+      ...portfolioTimeline.holdings.map((h, idx) => ({
+        id: h.id,
+        label: h.symbolOrCode || h.label,
+        color: getHoldingColor(idx, Boolean(ui.isDark)),
+        values: isPct ? h.pcts : h.valuesINR,
+        kind: 'holding',
+        defaultVisible: isPct ? idx < 4 : portfolioTimeline.holdings.length <= 4 && idx < 4
+      }))
+    ];
+  }, [portfolioTimeline, timelineMode, ui.isDark]);
+
   return (
     <div className="space-y-4">
       <div className={`grid grid-cols-1 ${portfolioDayMove ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'} gap-3 tabular-nums`}>
@@ -3548,6 +3594,69 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
         </div>
       ) : (
         <div className="space-y-4">
+          {portfolioTimeline && (
+            <div className={`rounded-3xl p-5 sm:p-6 space-y-3.5 ${ui.card}`}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-extrabold">Portfolio Performance Timeline</h3>
+                  <div className="flex flex-wrap items-baseline gap-2 mt-0.5 tabular-nums">
+                    <span className={`text-xs font-extrabold ${portfolioTimeline.changeINR >= 0 ? ui.accentText : ui.outflowText}`}>
+                      {portfolioTimeline.changeINR >= 0 ? '+' : ''}
+                      {formatINR(portfolioTimeline.changeINR, hideBalances)} ({formatSignedPct(portfolioTimeline.changePct)})
+                    </span>
+                    <span className={`text-[11px] ${ui.muted}`}>
+                      over {timelinePeriod} · {portfolioTimeline.includedCount} linked · Max drawdown {portfolioTimeline.maxDrawdownPct.toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTimelineMode('value')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold ${timelineMode === 'value' ? ui.cta : ui.surface}`}
+                  >
+                    ₹ Value
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimelineMode('pct')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold ${timelineMode === 'pct' ? ui.cta : ui.surface}`}
+                  >
+                    % Compare
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {TIMELINE_PERIODS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setTimelinePeriod(p)}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${timelinePeriod === p ? ui.cta : ui.surface}`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+
+              <MultiLineTimelineChart
+                ui={ui}
+                dates={portfolioTimeline.dates}
+                series={timelineSeries}
+                mode={timelineMode}
+                hideBalances={hideBalances}
+                formatINR={formatINR}
+                formatShortINR={formatShortINR}
+              />
+
+              <p className={`text-[10px] ${ui.muted}`}>
+                Backcast of current linked holdings (units × delayed close/NAV) with holiday forward-fill. Excludes past trade dates &amp; stock dividends.
+                {portfolioTimeline.partialCount > 0 ? ` ${portfolioTimeline.partialCount} holding(s) have shorter price history in this window.` : ''}
+              </p>
+            </div>
+          )}
+
           <InteractiveDonut
             ui={ui}
             title="Asset Allocation"
@@ -3666,6 +3775,7 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
 // BLUR-SAFE STEP-UP SIP STUDIO (FIX #4)
 // ============================================================================
 function SipStudioSubTab({ ui, hideBalances }) {
+  const [studioMode, setStudioMode] = useState('backtest');
   const [monthlySip, setMonthlySip] = useState(5000);
   const [returnPct, setReturnPct] = useState(12);
   const [years, setYears] = useState(10);
@@ -3717,6 +3827,33 @@ function SipStudioSubTab({ ui, hideBalances }) {
 
   return (
     <div className="space-y-5">
+      <div className={`inline-flex p-1 rounded-full ${ui.surface}`}>
+        <button
+          type="button"
+          onClick={() => setStudioMode('backtest')}
+          className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${studioMode === 'backtest' ? ui.cta : ui.muted}`}
+        >
+          Multi-Stock / MF Backtest
+        </button>
+        <button
+          type="button"
+          onClick={() => setStudioMode('projection')}
+          className={`px-4 py-1.5 rounded-full text-xs font-bold transition ${studioMode === 'projection' ? ui.cta : ui.muted}`}
+        >
+          Projection Calculator
+        </button>
+      </div>
+
+      {studioMode === 'backtest' ? (
+        <SipBacktestPanel
+          ui={ui}
+          isDark={Boolean(ui.isDark)}
+          hideBalances={hideBalances}
+          formatINR={formatINR}
+          formatShortINR={formatShortINR}
+        />
+      ) : (
+      <>
       <div className={`rounded-3xl p-6 space-y-5 ${ui.card}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -3875,6 +4012,8 @@ function SipStudioSubTab({ ui, hideBalances }) {
           </tbody>
         </table>
       </div>
+      </>
+      )}
     </div>
   );
 }
