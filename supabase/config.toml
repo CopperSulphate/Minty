@@ -1,0 +1,4 @@
+project_id = "minty"
+
+[functions.minty-chat]
+verify_jwt = true

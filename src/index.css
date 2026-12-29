@@ -1,0 +1,40 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.minty-safe-top {
+  padding-top: var(--sat);
+}
+
+.minty-safe-bottom {
+  padding-bottom: var(--sab);
+}
+
+.minty-dock-safe {
+  bottom: calc(0.75rem + var(--sab));
+}
+
+.minty-toast-safe {
+  bottom: calc(5rem + var(--sab));
+}
+
+@media (min-width: 768px) {
+  .minty-toast-safe {
+    bottom: 1.5rem;
+  }
+}

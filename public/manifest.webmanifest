@@ -1,0 +1,19 @@
+{
+  "name": "Minty — Personal Finance",
+  "short_name": "Minty",
+  "description": "Calm, local-first personal finance for desktop and Android with optional Supabase cloud sync.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0F3D2E",
+  "theme_color": "#0F3D2E",
+  "icons": [
+    {
+      "src": "./minty-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
