@@ -2,3 +2,6 @@ project_id = "minty"
 
 [functions.minty-chat]
 verify_jwt = true
+
+[functions.market-quote]
+verify_jwt = false

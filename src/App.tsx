@@ -27,7 +27,16 @@ import { RecurringCard, isRecurringPostedForMonth, markRecurringPosted } from '.
 import { buildDemoState } from './lib/demoData';
 import { getByokGeminiKey, setByokGeminiKey, invokeByokGemini, testByokGeminiKey } from './lib/byokAi';
 import { parseCsvTransactions } from './lib/csvImport';
-import { searchMutualFunds, fetchLatestNav } from './lib/mfApi';
+import { searchMutualFunds } from './lib/mfApi';
+import { HoldingDetailModal } from './components/HoldingDetailModal';
+import {
+  searchStockSymbols,
+  fetchHoldingSeries,
+  getCachedSeries,
+  holdingMarketKey,
+  formatSignedPct,
+  formatUnitPrice
+} from './lib/marketData';
 
 // ============================================================================
 // INLINE SVG ICONS (REACT 18 NATIVE — ZERO EXTERNAL ICON VERSION MISMATCH)
@@ -3163,47 +3172,257 @@ function InvestView({ ui, data, setData, metrics, hideBalances, subTab, setSubTa
 }
 
 function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }) {
+  const emptyForm = {
+    name: '',
+    type: 'Mutual Funds',
+    investedAmount: '',
+    currentValue: '',
+    isPledged: false,
+    symbol: '',
+    schemeCode: '',
+    units: '',
+    exchange: ''
+  };
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [form, setForm] = useState({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
+  const [form, setForm] = useState(emptyForm);
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupResults, setLookupResults] = useState([]);
+  const [lookupError, setLookupError] = useState('');
+  const [quotes, setQuotes] = useState(() => {
+    const init = {};
+    (data.investments || []).forEach((inv) => {
+      const k = holdingMarketKey(inv);
+      if (k) {
+        const cached = getCachedSeries(k);
+        if (cached) init[k] = cached;
+      }
+    });
+    return init;
+  });
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const [selectedHoldingId, setSelectedHoldingId] = useState(null);
+
+  const isLinkableType = form.type === 'Mutual Funds' || form.type === 'Stocks' || form.type === 'ETFs';
+  const linkedInvestments = useMemo(
+    () => (data.investments || []).filter((inv) => Boolean(holdingMarketKey(inv))),
+    [data.investments]
+  );
+
+  const refreshAllQuotes = useCallback(
+    async (force = false) => {
+      const linked = (data.investments || []).filter((inv) => Boolean(holdingMarketKey(inv)));
+      if (linked.length === 0) return;
+      if (force) setRefreshingAll(true);
+      let updatedCount = 0;
+      const updates = {};
+      await Promise.all(
+        linked.map(async (inv) => {
+          const { series } = await fetchHoldingSeries(inv, force);
+          if (series) {
+            updates[series.key] = series;
+            updatedCount += 1;
+          }
+        })
+      );
+      if (Object.keys(updates).length > 0) {
+        setQuotes((prev) => ({ ...prev, ...updates }));
+        // Keep stored currentValue synced when units are present
+        setData((prev) => {
+          let changed = false;
+          const nextInvs = (prev.investments || []).map((inv) => {
+            const k = holdingMarketKey(inv);
+            const q = k ? updates[k] : null;
+            const u = Number(inv.units) || 0;
+            if (q && u > 0) {
+              const liveVal = Math.round(u * q.currentPrice);
+              if (Math.abs(liveVal - Number(inv.currentValue || 0)) >= 1) {
+                changed = true;
+                return { ...inv, currentValue: liveVal };
+              }
+            }
+            return inv;
+          });
+          return changed ? { ...prev, investments: nextInvs } : prev;
+        });
+      }
+      if (force) {
+        setRefreshingAll(false);
+        showToast(updatedCount > 0 ? `Updated ${updatedCount} live quote${updatedCount > 1 ? 's' : ''}` : 'Could not refresh quotes right now');
+      }
+    },
+    [data.investments, setData, showToast]
+  );
+
+  useEffect(() => {
+    refreshAllQuotes(false);
+  }, [linkedInvestments.length]);
+
+  const runLookup = async () => {
+    const q = lookupQuery.trim();
+    if (q.length < 2) {
+      setLookupError('Type at least 2 characters (e.g. Adani Power or Parag Parikh).');
+      return;
+    }
+    setLookupLoading(true);
+    setLookupError('');
+    setLookupResults([]);
+    try {
+      if (form.type === 'Mutual Funds') {
+        const res = await searchMutualFunds(q);
+        setLookupResults(res.map((r) => ({ kind: 'mf', id: String(r.schemeCode), name: r.schemeName, sub: `AMFI ${r.schemeCode}` })));
+        if (res.length === 0) setLookupError('No mutual fund schemes found.');
+      } else {
+        const res = await searchStockSymbols(q);
+        setLookupResults(res.map((r) => ({ kind: 'stock', id: r.symbol, name: r.name, sub: `${r.symbol} · ${r.exchange}`, exchange: r.exchange })));
+        if (res.length === 0) setLookupError('No matching stocks/ETFs found.');
+      }
+    } catch {
+      setLookupError('Search unavailable right now.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const selectLookupResult = async (res) => {
+    setLookupResults([]);
+    setLookupQuery('');
+    setLookupError('');
+    const nextPatch =
+      res.kind === 'mf'
+        ? { name: form.name.trim() || res.name, schemeCode: res.id, symbol: '', exchange: 'Mutual Fund' }
+        : { name: res.name, symbol: res.id, schemeCode: '', exchange: res.exchange || '' };
+    setForm((prev) => ({ ...prev, ...nextPatch }));
+    const { series } = await fetchHoldingSeries(nextPatch, false);
+    if (series) {
+      setQuotes((prev) => ({ ...prev, [series.key]: series }));
+      setForm((prev) => {
+        const u = Number(prev.units) || 0;
+        return u > 0 ? { ...prev, currentValue: String(Math.round(u * series.currentPrice)) } : prev;
+      });
+      showToast(`Linked ${res.kind === 'mf' ? `AMFI ${res.id}` : res.id}`);
+    }
+  };
+
+  const openEdit = (inv) => {
+    setEditingId(inv.id);
+    setForm({
+      name: inv.name,
+      type: inv.type,
+      investedAmount: String(inv.investedAmount ?? ''),
+      currentValue: String(inv.currentValue ?? ''),
+      isPledged: Boolean(inv.isPledged),
+      symbol: inv.symbol || '',
+      schemeCode: inv.schemeCode ? String(inv.schemeCode) : '',
+      units: inv.units ? String(inv.units) : '',
+      exchange: inv.exchange || ''
+    });
+    setLookupResults([]);
+    setLookupError('');
+    setLookupQuery('');
+    setFormOpen(true);
+  };
 
   const addHolding = (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    const unitsNum = Math.max(0, Number(form.units) || 0);
+    const activeKey = holdingMarketKey({
+      symbol: isLinkableType ? form.symbol : '',
+      schemeCode: isLinkableType ? form.schemeCode : ''
+    });
+    const activeQuote = activeKey ? quotes[activeKey] : null;
+    const manualCurrent = Math.max(0, Number(form.currentValue) || 0);
+    const computedCurrent = manualCurrent > 0 ? manualCurrent : activeQuote && unitsNum > 0 ? Math.round(unitsNum * activeQuote.currentPrice) : 0;
+
     const item = {
       id: editingId || `inv_${Date.now()}`,
       name: form.name.trim(),
       type: form.type,
       investedAmount: Math.max(0, Number(form.investedAmount) || 0),
-      currentValue: Math.max(0, Number(form.currentValue) || 0),
-      isPledged: Boolean(form.isPledged)
+      currentValue: computedCurrent,
+      isPledged: Boolean(form.isPledged),
+      ...(form.symbol.trim() && form.type !== 'Mutual Funds' ? { symbol: form.symbol.trim().toUpperCase() } : {}),
+      ...(form.schemeCode.trim() && form.type === 'Mutual Funds' ? { schemeCode: form.schemeCode.trim() } : {}),
+      ...(unitsNum > 0 ? { units: unitsNum } : {}),
+      ...(form.exchange.trim() ? { exchange: form.exchange.trim() } : {})
     };
     setData((prev) => ({
       ...prev,
       investments: editingId ? prev.investments.map((x) => (x.id === editingId ? item : x)) : [...prev.investments, item]
     }));
-    setForm({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
+    setForm(emptyForm);
     setEditingId(null);
+    setLookupResults([]);
+    setLookupQuery('');
     setFormOpen(false);
     showToast(editingId ? 'Holding updated' : 'Holding added');
+    if (activeKey && !activeQuote) {
+      fetchHoldingSeries(item, false).then(({ series }) => {
+        if (series) setQuotes((prev) => ({ ...prev, [series.key]: series }));
+      });
+    }
   };
 
   const gain = metrics.totalAssets - metrics.totalInvested;
 
+  // Portfolio total daily move across all linked holdings with units
+  const portfolioDayMove = useMemo(() => {
+    let move = 0;
+    let base = 0;
+    let count = 0;
+    (data.investments || []).forEach((inv) => {
+      const k = holdingMarketKey(inv);
+      const q = k ? quotes[k] : null;
+      const u = Number(inv.units) || 0;
+      if (q && u > 0 && Number.isFinite(q.dayChange)) {
+        move += q.dayChange * u;
+        base += q.prevClose * u;
+        count += 1;
+      }
+    });
+    return count > 0 ? { move, pct: base > 0 ? (move / base) * 100 : 0, count } : null;
+  }, [data.investments, quotes]);
+
+  const selectedHolding = selectedHoldingId
+    ? (data.investments || []).find((x) => x.id === selectedHoldingId) || null
+    : null;
+
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+      <div className={`grid grid-cols-1 ${portfolioDayMove ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'} gap-3 tabular-nums`}>
         <div className={`rounded-3xl p-4 ${ui.card}`}><p className={`text-xs ${ui.muted}`}>Amount Invested</p><p className="text-xl font-extrabold mt-0.5">{formatINR(metrics.totalInvested, hideBalances)}</p></div>
         <div className={`rounded-3xl p-4 ${ui.card}`}><p className={`text-xs ${ui.muted}`}>Current Value</p><p className="text-xl font-extrabold mt-0.5">{formatINR(metrics.totalAssets, hideBalances)}</p></div>
         <div className={`rounded-3xl p-4 ${ui.card}`}><p className={`text-xs ${ui.muted}`}>Total Gain / Loss</p><p className={`text-xl font-extrabold mt-0.5 ${gain >= 0 ? ui.accentText : ui.outflowText}`}>{gain >= 0 ? '+' : ''}{formatINR(gain, hideBalances)}</p></div>
+        {portfolioDayMove && (
+          <div className={`rounded-3xl p-4 ${ui.card}`}>
+            <p className={`text-xs ${ui.muted}`}>Today&apos;s Move ({portfolioDayMove.count} live)</p>
+            <p className={`text-xl font-extrabold mt-0.5 ${portfolioDayMove.move >= 0 ? ui.accentText : ui.outflowText}`}>
+              {portfolioDayMove.move >= 0 ? '+' : ''}{formatINR(portfolioDayMove.move, hideBalances)}
+              {!hideBalances && <span className="text-xs font-bold ml-1.5">({formatSignedPct(portfolioDayMove.pct)})</span>}
+            </p>
+          </div>
+        )}
       </div>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {linkedInvestments.length > 0 && (
+          <button
+            onClick={() => refreshAllQuotes(true)}
+            disabled={refreshingAll}
+            className={`px-3.5 py-2 rounded-full text-xs font-bold ${ui.surface} disabled:opacity-50`}
+          >
+            {refreshingAll ? 'Refreshing…' : '↻ Refresh Live Prices'}
+          </button>
+        )}
         <button
           onClick={() => {
             if (formOpen) {
               setEditingId(null);
-              setForm({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
+              setForm(emptyForm);
+              setLookupResults([]);
+              setLookupError('');
             }
             setFormOpen((v) => !v);
           }}
@@ -3214,18 +3433,111 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
       </div>
 
       {formOpen && (
-        <form onSubmit={addHolding} className={`rounded-3xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 animate-minty-fade ${ui.card}`}>
-          <input type="text" placeholder="Name (e.g. Index Fund)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`} required />
-          <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`}>
-            {ASSET_TYPES.map((t) => <option key={t}>{t}</option>)}
-          </select>
-          <input type="text" inputMode="numeric" placeholder="Invested (₹)" value={form.investedAmount} onChange={(e) => setForm({ ...form, investedAmount: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
-          <input type="text" inputMode="numeric" placeholder="Current Value (₹)" value={form.currentValue} onChange={(e) => setForm({ ...form, currentValue: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
-          <label className="sm:col-span-2 flex items-center gap-2 text-xs font-semibold cursor-pointer">
-            <input type="checkbox" checked={form.isPledged} onChange={(e) => setForm({ ...form, isPledged: e.target.checked })} className="accent-[#F2B134]" />
-            Pledged as Collateral (excluded from emergency cash)
-          </label>
-          <button type="submit" className={`sm:col-span-2 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update Holding' : 'Save Holding'}</button>
+        <form onSubmit={addHolding} className={`rounded-3xl p-5 space-y-3 animate-minty-fade ${ui.card}`}>
+          {isLinkableType && (
+            <div className={`rounded-2xl p-3 space-y-2 ${ui.surface}`}>
+              <p className="text-[11px] font-bold">
+                Optional: Link live {form.type === 'Mutual Funds' ? 'AMFI Mutual Fund' : 'NSE/BSE Stock or ETF'} for daily moves &amp; 1D–5Y charts
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder={form.type === 'Mutual Funds' ? 'Search e.g. Parag Parikh Flexi Cap' : 'Search e.g. Adani Power, Reliance, Niftybees'}
+                  value={lookupQuery}
+                  onChange={(e) => setLookupQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      runLookup();
+                    }
+                  }}
+                  className={`flex-1 px-3.5 py-2 rounded-xl text-xs ${ui.input}`}
+                />
+                <button
+                  type="button"
+                  onClick={runLookup}
+                  disabled={lookupLoading}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold ${ui.cta} disabled:opacity-60`}
+                >
+                  {lookupLoading ? '…' : 'Search'}
+                </button>
+              </div>
+              {lookupError && <p className={`text-[11px] ${ui.outflowText}`}>{lookupError}</p>}
+              {lookupResults.length > 0 && (
+                <div className="max-h-44 overflow-y-auto space-y-1 pt-1">
+                  {lookupResults.map((r) => (
+                    <button
+                      key={`${r.kind}-${r.id}`}
+                      type="button"
+                      onClick={() => selectLookupResult(r)}
+                      className={`w-full text-left px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 hover:opacity-90 ${ui.card}`}
+                    >
+                      <span className="font-bold truncate">{r.name}</span>
+                      <span className={`text-[10px] shrink-0 ${ui.muted}`}>{r.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(form.symbol || form.schemeCode) && (
+                <div className="flex items-center justify-between gap-2 text-[11px] pt-0.5">
+                  <span className={`font-bold ${ui.accentText}`}>
+                    Linked: {form.symbol || `AMFI ${form.schemeCode}`}
+                    {quotes[holdingMarketKey(form)] ? ` · ${formatUnitPrice(quotes[holdingMarketKey(form)].currentPrice, quotes[holdingMarketKey(form)].currency)}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setForm((p) => ({ ...p, symbol: '', schemeCode: '', exchange: '' }))}
+                    className={`underline ${ui.muted}`}
+                  >
+                    Unlink
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <input type="text" placeholder="Name (e.g. Adani Power)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`} required />
+            <select
+              value={form.type}
+              onChange={(e) => {
+                setForm({ ...form, type: e.target.value, symbol: '', schemeCode: '', exchange: '' });
+                setLookupResults([]);
+                setLookupError('');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`}
+            >
+              {ASSET_TYPES.map((t) => <option key={t}>{t}</option>)}
+            </select>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder={form.type === 'Mutual Funds' ? 'Units (optional)' : 'Shares / Qty (optional)'}
+              value={form.units}
+              onChange={(e) => {
+                const v = e.target.value.replace(/[^0-9.]/g, '');
+                const k = holdingMarketKey(form);
+                const q = k ? quotes[k] : null;
+                const u = Number(v) || 0;
+                setForm((prev) => ({
+                  ...prev,
+                  units: v,
+                  ...(q && u > 0 ? { currentValue: String(Math.round(u * q.currentPrice)) } : {})
+                }));
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`}
+            />
+            <input type="text" inputMode="numeric" placeholder="Invested (₹)" value={form.investedAmount} onChange={(e) => setForm({ ...form, investedAmount: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
+            <input type="text" inputMode="numeric" placeholder="Current Value (₹)" value={form.currentValue} onChange={(e) => setForm({ ...form, currentValue: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input type="checkbox" checked={form.isPledged} onChange={(e) => setForm({ ...form, isPledged: e.target.checked })} className="accent-[#F2B134]" />
+              Pledged as Collateral (excluded from emergency cash)
+            </label>
+            <button type="submit" className={`px-6 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update Holding' : 'Save Holding'}</button>
+          </div>
         </form>
       )}
 
@@ -3252,11 +3564,32 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 tabular-nums">
             {data.investments.map((inv) => {
               const pnl = Number(inv.currentValue) - Number(inv.investedAmount);
+              const k = holdingMarketKey(inv);
+              const q = k ? quotes[k] : null;
+              const u = Number(inv.units) || 0;
+              const dayMove = q && u > 0 ? q.dayChange * u : null;
               return (
-                <div key={inv.id} className={`rounded-3xl p-5 flex items-center justify-between gap-3 ${ui.card}`}>
+                <div
+                  key={inv.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedHoldingId(inv.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedHoldingId(inv.id);
+                    }
+                  }}
+                  className={`rounded-3xl p-5 flex items-center justify-between gap-3 cursor-pointer transition hover:scale-[1.005] ${ui.card}`}
+                >
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>{inv.type}</span>
+                      {(inv.symbol || inv.schemeCode) && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>
+                          {inv.symbol || `AMFI ${inv.schemeCode}`}
+                        </span>
+                      )}
                       {inv.isPledged && (
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${ui.amberBadge}`}>
                           <Lock className="w-2.5 h-2.5" /> Pledged
@@ -3264,30 +3597,36 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
                       )}
                     </div>
                     <p className="text-sm font-extrabold mt-1 truncate">{inv.name}</p>
-                    <p className={`text-[11px] ${ui.muted}`}>Invested: {formatINR(inv.investedAmount, hideBalances)}</p>
+                    <p className={`text-[11px] ${ui.muted}`}>
+                      Invested: {formatINR(inv.investedAmount, hideBalances)}
+                      {u > 0 ? ` · ${u} units` : ''}
+                    </p>
+                    {q && (
+                      <p className={`text-[11px] font-bold mt-0.5 ${q.dayChange >= 0 ? ui.accentText : ui.outflowText}`}>
+                        {dayMove !== null ? `${dayMove >= 0 ? '+' : ''}${formatINR(dayMove, hideBalances)} ` : ''}
+                        ({formatSignedPct(q.dayChangePct)}) today
+                      </p>
+                    )}
+                    {!q && (
+                      <p className={`text-[10px] mt-0.5 ${ui.muted}`}>Tap for insights &amp; sentiment ›</p>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-base font-extrabold">{formatINR(inv.currentValue, hideBalances)}</p>
                     <p className={`text-[11px] font-bold ${pnl >= 0 ? ui.accentText : ui.outflowText}`}>{pnl >= 0 ? '+' : ''}{formatINR(pnl, hideBalances)}</p>
                     <div className="flex justify-end gap-1 mt-1">
                       <button
-                        onClick={() => {
-                          setEditingId(inv.id);
-                          setForm({
-                            name: inv.name,
-                            type: inv.type,
-                            investedAmount: String(inv.investedAmount ?? ''),
-                            currentValue: String(inv.currentValue ?? ''),
-                            isPledged: Boolean(inv.isPledged)
-                          });
-                          setFormOpen(true);
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEdit(inv);
                         }}
                         className={`text-[11px] font-semibold px-2 py-1 rounded-lg ${ui.muted} hover:opacity-100`}
                       >
                         Edit
                       </button>
                       <button
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           setData((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== inv.id) }));
                           showToast('Holding removed');
                         }}
@@ -3302,6 +3641,22 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
             })}
           </div>
         </div>
+      )}
+
+      {selectedHolding && (
+        <HoldingDetailModal
+          ui={ui}
+          holding={selectedHolding}
+          initialSeries={(() => {
+            const k = holdingMarketKey(selectedHolding);
+            return k ? quotes[k] || null : null;
+          })()}
+          onSeriesLoaded={(series) => setQuotes((prev) => ({ ...prev, [series.key]: series }))}
+          onClose={() => setSelectedHoldingId(null)}
+          onEdit={(h) => openEdit(h)}
+          hideBalances={hideBalances}
+          formatINR={formatINR}
+        />
       )}
     </div>
   );
