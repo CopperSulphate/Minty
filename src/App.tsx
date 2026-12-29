@@ -4718,10 +4718,7 @@ function SettingsModal({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <MintyLogo size={32} />
-            <div>
-              <h3 className="text-base font-extrabold">Settings</h3>
-              <p className={`text-[11px] ${ui.muted}`}>Local-first · {authUser ? 'Cloud connected' : 'Device only'}</p>
-            </div>
+            <h3 className="text-base font-extrabold">Settings</h3>
           </div>
           <button onClick={onClose} className={`p-2 rounded-full ${ui.surface}`} aria-label="Close settings"><X className="w-4 h-4" /></button>
         </div>
