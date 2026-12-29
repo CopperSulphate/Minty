@@ -23,6 +23,9 @@ import {
   EmiAmortizationChart,
   EmergencyRunwayGauge
 } from './components/MintyCharts';
+import { RecurringCard } from './components/RecurringCard';
+import { buildDemoState } from './lib/demoData';
+import { getByokGeminiKey, setByokGeminiKey, invokeByokGemini } from './lib/byokAi';
 
 // ============================================================================
 // INLINE SVG ICONS (REACT 18 NATIVE — ZERO EXTERNAL ICON VERSION MISMATCH)
@@ -159,6 +162,7 @@ function getEmptyState() {
       hideBalances: false,
       theme: 'light',
       includeBankInEmergency: true,
+      autoUpdateBankBalance: false,
       appLockEnabled: false,
       pinHash: ''
     },
@@ -169,6 +173,7 @@ function getEmptyState() {
     goals: [],
     insurance: [],
     insuranceChecklist: DEFAULT_CHECKLIST,
+    recurring: [],
     budgets: {},
     budgetRollover: false,
     chatHistory: []
@@ -1299,14 +1304,30 @@ export default function App() {
     };
   }, [data, selectedMonth, categoryMap]);
 
-  // Save Transaction handler
+  // Save Transaction handler (optionally syncs bankBalance delta)
   const handleSaveTransaction = (tx) => {
     setData((prev) => {
-      const exists = prev.transactions.some((item) => item.id === tx.id);
-      const next = exists
+      const oldTx = prev.transactions.find((item) => item.id === tx.id);
+      const next = oldTx
         ? prev.transactions.map((item) => (item.id === tx.id ? tx : item))
         : [{ ...tx, id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }, ...prev.transactions];
-      return { ...prev, transactions: next };
+
+      let nextProfile = prev.profile;
+      if (prev.profile.autoUpdateBankBalance) {
+        const signed = (entry) => {
+          if (!entry) return 0;
+          const amt = Number(entry.amount) || 0;
+          return entry.type === 'income' ? amt : -amt;
+        };
+        const delta = signed(tx) - signed(oldTx);
+        if (delta !== 0) {
+          nextProfile = {
+            ...prev.profile,
+            bankBalance: Math.max(0, Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100)
+          };
+        }
+      }
+      return { ...prev, profile: nextProfile, transactions: next };
     });
     setAddOpen(false);
     setEditingTx(null);
@@ -1340,6 +1361,11 @@ export default function App() {
           onRestoreJson={(parsed) => {
             setData({ ...getEmptyState(), ...parsed, profile: { ...getEmptyState().profile, ...parsed.profile, onboarded: true } });
             showToast('Backup restored!');
+          }}
+          onExploreDemo={() => {
+            const demo = buildDemoState(getCurrentYYYYMM());
+            setData({ ...getEmptyState(), ...demo, profile: { ...getEmptyState().profile, ...demo.profile, theme: data.profile.theme } });
+            showToast('Demo mode active — sample data loaded');
           }}
         />
       </div>
@@ -1490,6 +1516,23 @@ export default function App() {
 
       {/* Main Content */}
       <main key={activeTab} className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 animate-minty-fade">
+        {data.isDemo && (
+          <div className={`mb-4 px-4 py-2.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${ui.border} ${ui.amberBadge}`}>
+            <span className="font-bold">Demo mode — exploring sample data</span>
+            <button
+              type="button"
+              onClick={() => {
+                pauseSyncRef.current = true;
+                setSyncMeta({ dirty: false });
+                setData({ ...getEmptyState(), profile: { ...getEmptyState().profile, theme: data.profile.theme, onboarded: true } });
+                showToast('Demo data cleared — ready for your numbers');
+              }}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold ${ui.cta}`}
+            >
+              Start Fresh
+            </button>
+          </div>
+        )}
         {/* Desktop Month Switcher Bar (for monthly tabs) */}
         {(activeTab === 'home' || activeTab === 'transactions') && (
           <div className="hidden md:flex items-center justify-end mb-3">
@@ -1702,7 +1745,7 @@ export default function App() {
 // ============================================================================
 // ONBOARDING FLOW (EMPTY STATE, ZERO HARDCODED PERSONAL DATA)
 // ============================================================================
-function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson }) {
+function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson, onExploreDemo }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState(profile.name || '');
   const [incomeDraft, setIncomeDraft] = useState('');
@@ -1813,6 +1856,13 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
             <button onClick={() => setStep(1)} className={`w-full py-3 rounded-2xl text-sm active:scale-[0.98] transition ${ui.cta}`}>
               Continue
             </button>
+            <button
+              type="button"
+              onClick={onExploreDemo}
+              className={`w-full py-2.5 rounded-2xl text-xs font-bold border transition ${ui.border} ${ui.muted}`}
+            >
+              Explore with sample data
+            </button>
           </div>
         )}
 
@@ -1874,7 +1924,7 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className={`text-xs font-semibold block mb-1 ${ui.muted}`}>Essential monthly fallback (₹, optional)</label>
+                <label className={`text-xs font-semibold block mb-1 ${ui.muted}`}>Estimated monthly essentials (₹, optional)</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -1919,7 +1969,7 @@ function OnboardingFlow({ ui, profile, onUpdateTheme, onComplete, onRestoreJson 
             <input ref={fileRef} type="file" accept=".json" onChange={handleFile} className="hidden" />
 
             <button onClick={() => setStep(1)} className={`w-full text-xs font-semibold ${ui.muted}`}>
-              ← Back to baseline
+              ← Back to monthly numbers
             </button>
           </div>
         )}
@@ -2445,7 +2495,7 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">Transactions</h1>
-          <p className={`text-xs sm:text-sm ${ui.muted}`}>Strictly filtered for {formatMonthLabel(selectedMonth)}</p>
+          <p className={`text-xs sm:text-sm ${ui.muted}`}>{formatMonthLabel(selectedMonth)} activity</p>
         </div>
         <div className={`inline-flex p-1 rounded-full overflow-x-auto max-w-full ${ui.surface}`}>
           {tabs.map((t) => (
@@ -2464,6 +2514,75 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
 
       {subTab === 'ledger' && (
         <div className="space-y-4">
+          <RecurringCard
+            ui={ui}
+            items={data.recurring || []}
+            categories={data.categories || DEFAULT_CATEGORIES}
+            paymentMethods={PAYMENT_METHODS}
+            selectedMonth={selectedMonth}
+            hideBalances={hideBalances}
+            formatINR={formatINR}
+            showToast={showToast}
+            onSaveItems={(next) => setData((prev) => ({ ...prev, recurring: next }))}
+            onPostOne={(it) => {
+              const clamped = clampDayForMonth(it.day, Number(selectedMonth.slice(0, 4)), Number(selectedMonth.slice(5, 7)) - 1);
+              const date = `${selectedMonth}-${String(clamped).padStart(2, '0')}`;
+              setData((prev) => {
+                const newTx = {
+                  id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  type: it.type,
+                  category: it.category,
+                  amount: Number(it.amount),
+                  paymentMethod: it.paymentMethod || 'Auto-Debit',
+                  date,
+                  note: it.title,
+                  isEssential: Boolean((prev.categories || DEFAULT_CATEGORIES).find((c) => c.name === it.category)?.essential)
+                };
+                const delta = it.type === 'income' ? Number(it.amount) : -Number(it.amount);
+                return {
+                  ...prev,
+                  profile: prev.profile.autoUpdateBankBalance
+                    ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + delta) }
+                    : prev.profile,
+                  transactions: [newTx, ...prev.transactions],
+                  recurring: (prev.recurring || []).map((x) => (x.id === it.id ? { ...x, lastPostedMonth: selectedMonth } : x))
+                };
+              });
+              showToast(`Posted "${it.title}"`);
+            }}
+            onPostAllDue={(dueList) => {
+              setData((prev) => {
+                const year = Number(selectedMonth.slice(0, 4));
+                const monthIdx = Number(selectedMonth.slice(5, 7)) - 1;
+                let bankDelta = 0;
+                const newTxs = dueList.map((it, idx) => {
+                  const clamped = clampDayForMonth(it.day, year, monthIdx);
+                  bankDelta += it.type === 'income' ? Number(it.amount) : -Number(it.amount);
+                  return {
+                    id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                    type: it.type,
+                    category: it.category,
+                    amount: Number(it.amount),
+                    paymentMethod: it.paymentMethod || 'Auto-Debit',
+                    date: `${selectedMonth}-${String(clamped).padStart(2, '0')}`,
+                    note: it.title,
+                    isEssential: Boolean((prev.categories || DEFAULT_CATEGORIES).find((c) => c.name === it.category)?.essential)
+                  };
+                });
+                const dueIds = new Set(dueList.map((d) => d.id));
+                return {
+                  ...prev,
+                  profile: prev.profile.autoUpdateBankBalance
+                    ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + bankDelta) }
+                    : prev.profile,
+                  transactions: [...newTxs, ...prev.transactions],
+                  recurring: (prev.recurring || []).map((x) => (dueIds.has(x.id) ? { ...x, lastPostedMonth: selectedMonth } : x))
+                };
+              });
+              showToast(`Posted ${dueList.length} recurring entries`);
+            }}
+          />
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1">
               <Search className={`w-4 h-4 absolute left-3.5 top-3 ${ui.muted}`} />
@@ -2505,7 +2624,16 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
                   </button>
                   <button
                     onClick={() => {
-                      setData((prev) => ({ ...prev, transactions: prev.transactions.filter((x) => x.id !== t.id) }));
+                      setData((prev) => {
+                        const delta = t.type === 'income' ? -Number(t.amount || 0) : Number(t.amount || 0);
+                        return {
+                          ...prev,
+                          profile: prev.profile.autoUpdateBankBalance
+                            ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + delta) }
+                            : prev.profile,
+                          transactions: prev.transactions.filter((x) => x.id !== t.id)
+                        };
+                      });
                       showToast('Transaction deleted');
                     }}
                     className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
@@ -2664,6 +2792,7 @@ function BudgetsSubTab({ ui, data, setData, metrics, selectedMonth, hideBalances
 
 function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
   const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({
     name: '',
     monthlyEmi: '',
@@ -2680,20 +2809,24 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
     e.preventDefault();
     if (!form.name.trim() || !Number(form.monthlyEmi) || !Number(form.tenureMonths)) return;
     const item = {
-      id: `emi_${Date.now()}`,
+      id: editingId || `emi_${Date.now()}`,
       name: form.name.trim(),
       monthlyEmi: Number(form.monthlyEmi),
       startDate: form.startDate || getCurrentYYYYMM(),
       tenureMonths: Math.max(1, Number(form.tenureMonths)),
-      completedMonths: Math.max(0, Number(form.completedMonths) || 0),
+      completedMonths: Math.min(Math.max(1, Number(form.tenureMonths)), Math.max(0, Number(form.completedMonths) || 0)),
       dueDay: Math.min(31, Math.max(1, Number(form.dueDay) || 1)),
       principal: form.principal !== '' ? Number(form.principal) : null,
       annualRate: form.annualRate !== '' ? Number(form.annualRate) : null
     };
-    setData((prev) => ({ ...prev, emis: [...prev.emis, item] }));
+    setData((prev) => ({
+      ...prev,
+      emis: editingId ? prev.emis.map((x) => (x.id === editingId ? item : x)) : [...prev.emis, item]
+    }));
     setForm({ name: '', monthlyEmi: '', startDate: getCurrentYYYYMM(), tenureMonths: '', completedMonths: '0', dueDay: '5', principal: '', annualRate: '' });
+    setEditingId(null);
     setFormOpen(false);
-    showToast('EMI added');
+    showToast(editingId ? 'EMI updated' : 'EMI added');
   };
 
   return (
@@ -2736,21 +2869,42 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="text-base font-extrabold">{e.name}</h3>
-                    <span className="inline-flex items-center gap-1 mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#F2B134]/15 text-[#F2B134]">
+                    <span className={`inline-flex items-center gap-1 mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${ui.amberBadge}`}>
                       Payoff: {addMonthsToYearMonth(e.startDate, e.tenureMonths)} · Due {e.dueDay}th
                     </span>
                   </div>
                   <div className="text-right">
                     <p className="text-lg font-extrabold">{formatINR(e.monthlyEmi, hideBalances)}/mo</p>
-                    <button
-                      onClick={() => {
-                        setData((prev) => ({ ...prev, emis: prev.emis.filter((x) => x.id !== e.id) }));
-                        showToast('EMI removed');
-                      }}
-                      className={`text-[11px] font-semibold ${ui.outflowText}`}
-                    >
-                      Remove
-                    </button>
+                    <div className="flex justify-end gap-3 mt-0.5">
+                      <button
+                        onClick={() => {
+                          setEditingId(e.id);
+                          setForm({
+                            name: e.name,
+                            monthlyEmi: String(e.monthlyEmi),
+                            startDate: e.startDate || getCurrentYYYYMM(),
+                            tenureMonths: String(e.tenureMonths),
+                            completedMonths: String(e.completedMonths || 0),
+                            dueDay: String(e.dueDay || 1),
+                            principal: e.principal != null ? String(e.principal) : '',
+                            annualRate: e.annualRate != null ? String(e.annualRate) : ''
+                          });
+                          setFormOpen(true);
+                        }}
+                        className={`text-[11px] font-semibold ${ui.muted} hover:opacity-100`}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={() => {
+                          setData((prev) => ({ ...prev, emis: prev.emis.filter((x) => x.id !== e.id) }));
+                          showToast('EMI removed');
+                        }}
+                        className={`text-[11px] font-semibold ${ui.outflowText}`}
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2934,28 +3088,28 @@ function InvestView({ ui, data, setData, metrics, hideBalances, subTab, setSubTa
 
 function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }) {
   const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
 
   const addHolding = (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    const item = {
+      id: editingId || `inv_${Date.now()}`,
+      name: form.name.trim(),
+      type: form.type,
+      investedAmount: Math.max(0, Number(form.investedAmount) || 0),
+      currentValue: Math.max(0, Number(form.currentValue) || 0),
+      isPledged: Boolean(form.isPledged)
+    };
     setData((prev) => ({
       ...prev,
-      investments: [
-        ...prev.investments,
-        {
-          id: `inv_${Date.now()}`,
-          name: form.name.trim(),
-          type: form.type,
-          investedAmount: Math.max(0, Number(form.investedAmount) || 0),
-          currentValue: Math.max(0, Number(form.currentValue) || 0),
-          isPledged: Boolean(form.isPledged)
-        }
-      ]
+      investments: editingId ? prev.investments.map((x) => (x.id === editingId ? item : x)) : [...prev.investments, item]
     }));
     setForm({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
+    setEditingId(null);
     setFormOpen(false);
-    showToast('Holding added');
+    showToast(editingId ? 'Holding updated' : 'Holding added');
   };
 
   const gain = metrics.totalAssets - metrics.totalInvested;
@@ -3030,15 +3184,33 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
                   <div className="text-right shrink-0">
                     <p className="text-base font-extrabold">{formatINR(inv.currentValue, hideBalances)}</p>
                     <p className={`text-[11px] font-bold ${pnl >= 0 ? ui.accentText : ui.outflowText}`}>{pnl >= 0 ? '+' : ''}{formatINR(pnl, hideBalances)}</p>
-                    <button
-                      onClick={() => {
-                        setData((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== inv.id) }));
-                        showToast('Holding removed');
-                      }}
-                      className={`text-[11px] font-semibold mt-1 px-2 py-1 rounded-lg ${ui.muted} hover:text-[#B94A48]`}
-                    >
-                      Delete
-                    </button>
+                    <div className="flex justify-end gap-1 mt-1">
+                      <button
+                        onClick={() => {
+                          setEditingId(inv.id);
+                          setForm({
+                            name: inv.name,
+                            type: inv.type,
+                            investedAmount: String(inv.investedAmount ?? ''),
+                            currentValue: String(inv.currentValue ?? ''),
+                            isPledged: Boolean(inv.isPledged)
+                          });
+                          setFormOpen(true);
+                        }}
+                        className={`text-[11px] font-semibold px-2 py-1 rounded-lg ${ui.muted} hover:opacity-100`}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        onClick={() => {
+                          setData((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== inv.id) }));
+                          showToast('Holding removed');
+                        }}
+                        className={`text-[11px] font-semibold px-2 py-1 rounded-lg ${ui.muted} hover:text-[#B94A48]`}
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -3273,28 +3445,28 @@ function SipStudioSubTab({ ui, hideBalances }) {
 function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile, showToast }) {
   const [monthlySave, setMonthlySave] = useState(5000);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ name: '', targetAmount: '', savedAmount: '0', targetDate: '', priority: 'High' });
 
   const addGoal = (e) => {
     e.preventDefault();
     if (!form.name.trim() || !Number(form.targetAmount)) return;
+    const item = {
+      id: editingId || `goal_${Date.now()}`,
+      name: form.name.trim(),
+      targetAmount: Math.max(0, Number(form.targetAmount)),
+      savedAmount: Math.max(0, Number(form.savedAmount) || 0),
+      targetDate: form.targetDate || '',
+      priority: form.priority
+    };
     setData((prev) => ({
       ...prev,
-      goals: [
-        ...prev.goals,
-        {
-          id: `goal_${Date.now()}`,
-          name: form.name.trim(),
-          targetAmount: Math.max(0, Number(form.targetAmount)),
-          savedAmount: Math.max(0, Number(form.savedAmount) || 0),
-          targetDate: form.targetDate || '',
-          priority: form.priority
-        }
-      ]
+      goals: editingId ? prev.goals.map((x) => (x.id === editingId ? item : x)) : [...prev.goals, item]
     }));
     setForm({ name: '', targetAmount: '', savedAmount: '0', targetDate: '', priority: 'High' });
+    setEditingId(null);
     setFormOpen(false);
-    showToast('Goal created');
+    showToast(editingId ? 'Goal updated' : 'Goal created');
   };
 
   const efTargets = [3, 6, 9].map((m) => {
@@ -3470,16 +3642,35 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
                     </div>
                     <h3 className="text-base font-extrabold mt-1">{g.name}</h3>
                   </div>
-                  <button
-                    onClick={() => {
-                      setData((prev) => ({ ...prev, goals: prev.goals.filter((x) => x.id !== g.id) }));
-                      showToast('Goal removed');
-                    }}
-                    className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
-                    aria-label="Delete goal"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        setEditingId(g.id);
+                        setForm({
+                          name: g.name,
+                          targetAmount: String(g.targetAmount ?? ''),
+                          savedAmount: String(g.savedAmount ?? '0'),
+                          targetDate: g.targetDate || '',
+                          priority: g.priority || 'Medium'
+                        });
+                        setFormOpen(true);
+                      }}
+                      className={`p-1.5 rounded-xl ${ui.muted} hover:opacity-100`}
+                      aria-label="Edit goal"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        setData((prev) => ({ ...prev, goals: prev.goals.filter((x) => x.id !== g.id) }));
+                        showToast('Goal removed');
+                      }}
+                      className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
+                      aria-label="Delete goal"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-between text-xs">
@@ -3530,29 +3721,29 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
 // ============================================================================
 function InsuranceSubTab({ ui, data, setData, hideBalances, showToast }) {
   const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ type: 'Employer Health', insurer: '', coverage: '', premium: '', renewalDate: '', notes: '' });
 
   const addPolicy = (e) => {
     e.preventDefault();
     if (!form.insurer.trim()) return;
+    const item = {
+      id: editingId || `ins_${Date.now()}`,
+      type: form.type,
+      insurer: form.insurer.trim(),
+      coverage: Math.max(0, Number(form.coverage) || 0),
+      premium: Math.max(0, Number(form.premium) || 0),
+      renewalDate: form.renewalDate,
+      notes: form.notes.trim()
+    };
     setData((prev) => ({
       ...prev,
-      insurance: [
-        ...prev.insurance,
-        {
-          id: `ins_${Date.now()}`,
-          type: form.type,
-          insurer: form.insurer.trim(),
-          coverage: Math.max(0, Number(form.coverage) || 0),
-          premium: Math.max(0, Number(form.premium) || 0),
-          renewalDate: form.renewalDate,
-          notes: form.notes.trim()
-        }
-      ]
+      insurance: editingId ? prev.insurance.map((x) => (x.id === editingId ? item : x)) : [...prev.insurance, item]
     }));
     setForm({ type: 'Employer Health', insurer: '', coverage: '', premium: '', renewalDate: '', notes: '' });
+    setEditingId(null);
     setFormOpen(false);
-    showToast('Policy saved');
+    showToast(editingId ? 'Policy updated' : 'Policy saved');
   };
 
   return (
@@ -3592,15 +3783,36 @@ function InsuranceSubTab({ ui, data, setData, hideBalances, showToast }) {
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>{p.type}</span>
                   <h3 className="text-base font-extrabold mt-1">{p.insurer}</h3>
                 </div>
-                <button
-                  onClick={() => {
-                    setData((prev) => ({ ...prev, insurance: prev.insurance.filter((x) => x.id !== p.id) }));
-                    showToast('Policy removed');
-                  }}
-                  className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => {
+                      setEditingId(p.id);
+                      setForm({
+                        type: p.type || 'Employer Health',
+                        insurer: p.insurer || '',
+                        coverage: String(p.coverage ?? ''),
+                        premium: String(p.premium ?? ''),
+                        renewalDate: p.renewalDate || '',
+                        notes: p.notes || ''
+                      });
+                      setFormOpen(true);
+                    }}
+                    className={`p-1.5 rounded-xl ${ui.muted} hover:opacity-100`}
+                    aria-label="Edit policy"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setData((prev) => ({ ...prev, insurance: prev.insurance.filter((x) => x.id !== p.id) }));
+                      showToast('Policy removed');
+                    }}
+                    className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
+                    aria-label="Delete policy"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="flex justify-between text-xs">
                 <span>Cover: <strong>{formatINR(p.coverage, hideBalances)}</strong></span>
@@ -3792,11 +4004,18 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         parts: [{ text: m.content }]
       }));
 
-      const { data: json, error: fnErr } = await invokeMintyAi({
-        systemInstruction: { parts: [{ text: sysPrompt }] },
-        contents,
-        webSearch
-      });
+      const byokKey = getByokGeminiKey();
+      const { data: json, error: fnErr } = byokKey
+        ? await invokeByokGemini(byokKey, {
+            systemInstruction: { parts: [{ text: sysPrompt }] },
+            contents,
+            webSearch
+          })
+        : await invokeMintyAi({
+            systemInstruction: { parts: [{ text: sysPrompt }] },
+            contents,
+            webSearch
+          });
 
       if (fnErr || !json) throw new Error(fnErr || 'Minty AI could not connect.');
       const candidate = json.candidates?.[0];
@@ -4546,14 +4765,23 @@ function SettingsModal({
               <input type="text" inputMode="numeric" defaultValue={data.profile.salaryDay || 1} onBlur={(e) => updateProfile({ salaryDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
             </div>
             <div>
-              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Essential Fallback (₹)</label>
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Estimated Monthly Essentials (₹)</label>
               <input type="text" inputMode="numeric" defaultValue={data.profile.essentialBaselineFallback || ''} onBlur={(e) => updateProfile({ essentialBaselineFallback: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
             </div>
+            <label className={`sm:col-span-2 flex items-center justify-between gap-3 pt-2 border-t text-xs font-semibold cursor-pointer ${ui.border}`}>
+              <span>Auto-update bank balance when logging entries</span>
+              <input
+                type="checkbox"
+                checked={Boolean(data.profile.autoUpdateBankBalance)}
+                onChange={(e) => updateProfile({ autoUpdateBankBalance: e.target.checked })}
+                className="accent-[#7EE2B8] w-4 h-4"
+              />
+            </label>
           </div>
         )}
 
         {section === 'sync' && (
-          <div className="animate-minty-fade">
+          <div className="space-y-3 animate-minty-fade">
             <CloudSyncCard
               ui={ui}
               user={authUser}
@@ -4563,6 +4791,24 @@ function SettingsModal({
               onPullNow={onPullNow}
               showToast={showToast}
             />
+            <div className={`p-4 rounded-2xl space-y-2 ${ui.surface}`}>
+              <p className="text-xs font-extrabold">Own Gemini API Key (Optional)</p>
+              <p className={`text-[11px] ${ui.muted}`}>
+                Stored only on this device (never synced). Lets you use live Minty AI even without signing in.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  defaultValue={getByokGeminiKey()}
+                  placeholder="Paste Google AI Studio key..."
+                  onBlur={(e) => {
+                    setByokGeminiKey(e.target.value);
+                    showToast(e.target.value.trim() ? 'Gemini key saved on this device' : 'Gemini key cleared');
+                  }}
+                  className={`flex-1 px-3 py-2 rounded-xl text-xs ${ui.input}`}
+                />
+              </div>
+            </div>
           </div>
         )}
 
