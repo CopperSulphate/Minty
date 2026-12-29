@@ -655,6 +655,13 @@ function MintyStyles({ isDark = false }) {
         overflow: hidden;
       }
 
+      .minty-hero-light {
+        background: linear-gradient(135deg, #0F3D2E 0%, #154E3B 58%, #0C3226 100%);
+      }
+      .minty-hero-dark {
+        background: linear-gradient(135deg, #0E2F24 0%, #123B2D 60%, #0B251C 100%);
+      }
+
       @media (prefers-reduced-motion: reduce) {
         .animate-minty-fade,
         .animate-minty-sheet,
@@ -684,7 +691,10 @@ function getTheme(isDark) {
     header: isDark ? 'bg-[#071913]/85 border-[#1E493A]' : 'bg-[#F6F8F3]/85 border-[#D7E2D4]',
     card: isDark
       ? 'bg-[#0E2B21] border border-[#1E493A] shadow-lg shadow-black/25'
-      : 'bg-[#FFFFFF] border border-[#D7E2D4] shadow-sm shadow-[#0F3D2E]/[0.03]',
+      : 'bg-[#FFFFFF] border border-[#D7E2D4]/90 shadow-sm shadow-[#0F3D2E]/[0.04]',
+    cardInteractive: isDark
+      ? 'hover:border-[#2F6E57] hover:bg-[#113529]'
+      : 'hover:border-[#B8CEBF] hover:shadow-md hover:shadow-[#0F3D2E]/[0.06]',
     surface: isDark ? 'bg-[#14382B]' : 'bg-[#ECF2E8]',
     input: isDark
       ? 'bg-[#14382B] border border-[#1E493A] text-[#F2F7F4] placeholder-[#8FB0A2]/70 focus:border-[#7EE2B8]'
@@ -695,9 +705,9 @@ function getTheme(isDark) {
     outflowText: isDark ? 'text-[#E37B75]' : 'text-[#B94A48]',
     outflowBg: isDark ? 'bg-[#E37B75]/15 text-[#E37B75]' : 'bg-[#B94A48]/10 text-[#B94A48]',
     cta: isDark
-      ? 'bg-[#7EE2B8] hover:bg-[#93E8C5] text-[#071913] font-bold'
-      : 'bg-[#0F3D2E] hover:bg-[#17523F] text-[#F6F8F3] font-bold',
-    dock: isDark ? 'bg-[#0E2B21]/92 border-[#1E493A]' : 'bg-[#FFFFFF]/92 border-[#D7E2D4]'
+      ? 'bg-[#7EE2B8] hover:bg-[#93E8C5] text-[#071913] font-bold shadow-sm shadow-[#7EE2B8]/20'
+      : 'bg-[#0F3D2E] hover:bg-[#17523F] text-[#F6F8F3] font-bold shadow-sm shadow-[#0F3D2E]/15',
+    dock: isDark ? 'bg-[#0E2B21]/[0.92] border-[#1E493A]' : 'bg-[#FFFFFF]/[0.92] border-[#D7E2D4]'
   };
 }
 
@@ -1129,8 +1139,19 @@ export default function App() {
       const inc = mTx.filter((t) => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
       const exp = mTx.filter((t) => t.type === 'expense' && t.category !== 'Investments').reduce((s, t) => s + Number(t.amount || 0), 0);
       const inv = mTx.filter((t) => t.type === 'investment' || t.category === 'Investments').reduce((s, t) => s + Number(t.amount || 0), 0);
-      return { ym, label: formatMonthLabel(ym, true), income: inc, expenses: exp, investments: inv, hasLogs: mTx.length > 0 };
+      const emi = mTx.filter((t) => t.type === 'expense' && t.category === 'EMIs').reduce((s, t) => s + Number(t.amount || 0), 0);
+      return {
+        ym,
+        label: formatMonthLabel(ym, true),
+        income: inc,
+        expenses: exp,
+        investments: inv,
+        emis: emi,
+        saved: inc - exp,
+        hasLogs: mTx.length > 0
+      };
     });
+    const prevMonthStats = cashFlow6M.length >= 2 ? cashFlow6M[cashFlow6M.length - 2] : null;
 
     // Assets & Liabilities
     const totalAssets = data.investments.reduce((s, i) => s + Number(i.currentValue || 0), 0);
@@ -1205,6 +1226,7 @@ export default function App() {
       savingsRate,
       monthCategorySpend,
       cashFlow6M,
+      prevMonthStats,
       totalAssets,
       totalInvested,
       pledgedAssets,
@@ -1300,13 +1322,13 @@ export default function App() {
     <div className={`min-h-screen minty-font transition-colors duration-300 pb-28 md:pb-12 ${ui.canvas}`}>
       <MintyStyles isDark={isDark} />
 
-      {/* Persistent Frosted Header */}
+      {/* Persistent Frosted Single-Row Header */}
       <header className={`sticky top-0 z-30 backdrop-blur-xl border-b transition-colors duration-300 minty-safe-top ${ui.header}`}>
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2.5">
           {/* Brand */}
           <button
             onClick={() => setActiveTab('home')}
-            className="flex items-center gap-2.5 text-left active:scale-[0.97] transition"
+            className="flex items-center gap-2.5 text-left active:scale-[0.97] transition shrink-0"
           >
             <MintyLogo size={34} />
             <div className="hidden sm:block">
@@ -1315,8 +1337,47 @@ export default function App() {
             </div>
           </button>
 
-          {/* Month Switcher */}
-          <div className={`flex items-center gap-1 px-2 py-1 rounded-full ${ui.surface}`}>
+          {/* Desktop Inline Pill Nav (single sleek row) */}
+          <nav className={`hidden md:inline-flex items-center gap-1 p-1 rounded-full border ${ui.border} ${ui.surface}`}>
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              if (item.isCta) {
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setEditingTx(null);
+                      setAddOpen(true);
+                    }}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs active:scale-[0.97] transition ${ui.cta}`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              }
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition active:scale-[0.97] ${
+                    active
+                      ? isDark
+                        ? 'bg-[#0E2B21] text-[#7EE2B8] shadow-sm'
+                        : 'bg-[#FFFFFF] text-[#0F3D2E] shadow-sm'
+                      : `${ui.muted} hover:opacity-80`
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Mobile Compact Month Switcher */}
+          <div className={`flex md:hidden items-center gap-0.5 px-1.5 py-1 rounded-full ${ui.surface}`}>
             <button
               onClick={() => setSelectedMonth((m) => shiftMonth(m, -1))}
               className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
@@ -1324,7 +1385,7 @@ export default function App() {
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="text-xs font-bold px-2 tabular-nums min-w-[76px] text-center">
+            <span className="text-[11px] font-bold px-1.5 tabular-nums min-w-[68px] text-center">
               {formatMonthLabel(selectedMonth)}
             </span>
             <button
@@ -1337,7 +1398,7 @@ export default function App() {
           </div>
 
           {/* Right Controls */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => updateProfile({ hideBalances: !hideBalances })}
               className={`p-2 rounded-full transition active:scale-95 ${ui.surface}`}
@@ -1356,59 +1417,53 @@ export default function App() {
             </button>
             <button
               onClick={() => setSettingsOpen(true)}
-              className={`p-2 rounded-full transition active:scale-95 ${ui.surface}`}
-              title="Settings, Lock & Backup"
+              className={`relative p-2 rounded-full transition active:scale-95 ${ui.surface}`}
+              title="Settings, Sync & Backup"
               aria-label="Open settings"
             >
               <Settings className="w-4 h-4" />
+              {authUser && (
+                <span
+                  className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ${isDark ? 'ring-[#071913]' : 'ring-[#F6F8F3]'} ${
+                    syncStatus === 'syncing'
+                      ? 'bg-[#F2B134] animate-pulse'
+                      : syncStatus === 'error'
+                      ? 'bg-[#E37B75]'
+                      : 'bg-[#7EE2B8]'
+                  }`}
+                />
+              )}
             </button>
           </div>
-        </div>
-
-        {/* Desktop Pill Nav */}
-        <div className="hidden md:flex justify-center pb-2.5">
-          <nav className={`inline-flex items-center gap-1 p-1 rounded-full ${ui.surface}`}>
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              if (item.isCta) {
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => {
-                      setEditingTx(null);
-                      setAddOpen(true);
-                    }}
-                    className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs active:scale-[0.97] transition ${ui.cta}`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              }
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition active:scale-[0.97] ${
-                    active
-                      ? isDark
-                        ? 'bg-[#0E2B21] text-[#7EE2B8] shadow-sm'
-                        : 'bg-[#FFFFFF] text-[#0F3D2E] shadow-sm'
-                      : `${ui.muted} hover:opacity-80`
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
         </div>
       </header>
 
       {/* Main Content */}
       <main key={`${activeTab}-${selectedMonth}`} className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 animate-minty-fade">
+        {/* Desktop Month Switcher Bar (for monthly tabs) */}
+        {(activeTab === 'home' || activeTab === 'transactions') && (
+          <div className="hidden md:flex items-center justify-end mb-3">
+            <div className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border ${ui.border} ${ui.card}`}>
+              <button
+                onClick={() => setSelectedMonth((m) => shiftMonth(m, -1))}
+                className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
+                aria-label="Previous month"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-xs font-bold px-2 tabular-nums min-w-[78px] text-center">
+                {formatMonthLabel(selectedMonth)}
+              </span>
+              <button
+                onClick={() => setSelectedMonth((m) => shiftMonth(m, 1))}
+                className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
+                aria-label="Next month"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'home' && (
           <HomeView
             ui={ui}
@@ -1478,7 +1533,7 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Frosted Bottom Dock */}
-      <nav className={`md:hidden fixed minty-dock-safe left-3 right-3 z-30 backdrop-blur-xl border rounded-full px-2 py-1.5 shadow-xl transition-colors duration-300 ${ui.dock}`}>
+      <nav className={`md:hidden fixed minty-dock-safe left-3 right-3 z-30 backdrop-blur-xl border rounded-full px-2 py-1.5 shadow-xl shadow-black/15 transition-colors duration-300 ${ui.dock}`}>
         <div className="grid grid-cols-5 gap-1 items-center">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1490,7 +1545,9 @@ export default function App() {
                     setEditingTx(null);
                     setAddOpen(true);
                   }}
-                  className={`flex items-center justify-center w-11 h-11 mx-auto rounded-full shadow-md active:scale-95 transition ${ui.cta}`}
+                  className={`-mt-4 flex items-center justify-center w-12 h-12 mx-auto rounded-full shadow-lg ring-4 active:scale-95 transition ${
+                    isDark ? 'ring-[#071913]' : 'ring-[#F6F8F3]'
+                  } ${ui.cta}`}
                   aria-label="Add transaction"
                 >
                   <Icon className="w-5 h-5" />
@@ -1502,8 +1559,12 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-1 rounded-full text-[10px] font-bold transition ${
-                  active ? ui.accentText : ui.muted
+                className={`flex flex-col items-center justify-center py-1.5 rounded-full text-[10px] font-bold transition active:scale-95 ${
+                  active
+                    ? isDark
+                      ? 'bg-[#7EE2B8]/15 text-[#7EE2B8]'
+                      : 'bg-[#0F3D2E]/[0.08] text-[#0F3D2E]'
+                    : ui.muted
                 }`}
               >
                 <Icon className="w-4 h-4 mb-0.5" />
@@ -1889,13 +1950,101 @@ function AppLockScreen({ ui, pinHash, onUnlock }) {
 // ============================================================================
 function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNavigate }) {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const [hoveredMonthIdx, setHoveredMonthIdx] = useState(null);
+
+  const prev = metrics.prevMonthStats;
+  const formatDelta = (curr, previous, invert = false) => {
+    if (!prev || !prev.hasLogs || previous <= 0) return null;
+    const diffPct = ((curr - previous) / previous) * 100;
+    if (Math.abs(diffPct) < 0.5) return { text: 'Same as last mo', positive: true };
+    const good = invert ? diffPct < 0 : diffPct > 0;
+    return {
+      text: `${diffPct > 0 ? '↑' : '↓'} ${Math.abs(diffPct).toFixed(0)}% vs ${prev.label}`,
+      positive: good
+    };
+  };
 
   const branches = [
-    { label: 'Income', value: metrics.monthIncome, color: ui.isDark ? '#7EE2B8' : '#0F3D2E', tab: 'transactions', sub: 'ledger' },
-    { label: 'Expenses', value: metrics.monthExpenses, color: ui.isDark ? '#E37B75' : '#B94A48', tab: 'transactions', sub: 'ledger' },
-    { label: 'Investments', value: metrics.monthInvestments, color: '#7EE2B8', tab: 'invest', sub: 'portfolio' },
-    { label: 'EMIs', value: metrics.monthEMIs, color: '#F2B134', tab: 'transactions', sub: 'emis' }
+    {
+      label: 'Income',
+      value: metrics.monthIncome,
+      dot: ui.isDark ? '#7EE2B8' : '#0F3D2E',
+      tint: ui.isDark ? 'bg-[#7EE2B8]/10 text-[#7EE2B8]' : 'bg-[#0F3D2E]/[0.07] text-[#0F3D2E]',
+      delta: formatDelta(metrics.monthIncome, prev?.income ?? 0, false),
+      tab: 'transactions',
+      sub: 'ledger',
+      icon: TrendingUp
+    },
+    {
+      label: 'Expenses',
+      value: metrics.monthExpenses,
+      dot: ui.isDark ? '#E37B75' : '#B94A48',
+      tint: ui.isDark ? 'bg-[#E37B75]/12 text-[#E37B75]' : 'bg-[#B94A48]/[0.08] text-[#B94A48]',
+      delta: formatDelta(metrics.monthExpenses, prev?.expenses ?? 0, true),
+      tab: 'transactions',
+      sub: 'ledger',
+      icon: ArrowLeftRight
+    },
+    {
+      label: 'Investments',
+      value: metrics.monthInvestments,
+      dot: '#7EE2B8',
+      tint: 'bg-[#7EE2B8]/15 text-[#0F3D2E] dark:text-[#7EE2B8]',
+      delta: formatDelta(metrics.monthInvestments, prev?.investments ?? 0, false),
+      tab: 'invest',
+      sub: 'portfolio',
+      icon: Sparkles
+    },
+    {
+      label: 'EMIs',
+      value: metrics.monthEMIs,
+      dot: '#F2B134',
+      tint: 'bg-[#F2B134]/15 text-[#9A6A08]',
+      delta: formatDelta(metrics.monthEMIs, prev?.emis ?? 0, true),
+      tab: 'transactions',
+      sub: 'emis',
+      icon: Calendar
+    }
   ];
+
+  // Real 6-month cash flow bar chart scaling
+  const flowSeries = metrics.cashFlow6M || [];
+  const hasAnyFlowLogs = flowSeries.some((m) => m.hasLogs);
+  const maxFlowVal = Math.max(
+    1,
+    ...flowSeries.map((m) => Math.max(m.income, m.expenses + m.investments))
+  );
+  const activeBarIdx = hoveredMonthIdx !== null ? hoveredMonthIdx : flowSeries.length - 1;
+  const activeBar = flowSeries[activeBarIdx] || null;
+
+  // Semantic health indicator statuses
+  const savingsStatus =
+    metrics.takeHomeRef <= 0
+      ? { label: 'No income', bar: 'bg-[#7EE2B8]', badge: ui.surface }
+      : metrics.savingsRate >= 20
+      ? { label: 'Healthy', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      : metrics.savingsRate >= 10
+      ? { label: 'Building', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      : { label: 'Low', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
+
+  const emiStatus =
+    metrics.takeHomeRef <= 0
+      ? { label: 'No income', bar: 'bg-[#F2B134]', badge: ui.surface }
+      : metrics.emiSharePct <= 25
+      ? { label: 'Light', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      : metrics.emiSharePct <= 40
+      ? { label: 'Watch', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      : { label: 'Heavy', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
+
+  const efPct = metrics.efTargetMonths > 0 ? Math.min(100, (metrics.efMonthsCovered / metrics.efTargetMonths) * 100) : 0;
+  const efStatus =
+    metrics.monthlyEssentialAvg <= 0
+      ? { label: 'Set baseline', bar: 'bg-[#7EE2B8]', badge: ui.surface }
+      : efPct >= 100
+      ? { label: 'Funded', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      : efPct >= 50
+      ? { label: 'Halfway', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      : { label: 'Priority', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
 
   const isCompletelyEmpty =
     data.transactions.length === 0 &&
@@ -1912,188 +2061,283 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
             {data.profile.name ? `Hi, ${data.profile.name}` : 'Overview'}
           </h1>
           <p className={`text-xs sm:text-sm ${ui.muted}`}>
-            Showing <span className="font-bold">{formatMonthLabel(selectedMonth)}</span> · All monthly figures strictly filtered
+            <span className="font-bold">{formatMonthLabel(selectedMonth)}</span> snapshot
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[#F2B134]/15 text-[#F2B134] tabular-nums">
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[#F2B134]/15 text-[#C98A0E] tabular-nums">
           <Calendar className="w-3.5 h-3.5" /> Salary in {metrics.daysToSalary} day{metrics.daysToSalary === 1 ? '' : 's'}
         </span>
       </div>
 
-      {/* Hero: Safe to spend until salary day */}
-      <div className={`rounded-3xl p-6 sm:p-7 ${ui.card}`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Elevated Hero Card: Safe to spend until salary day */}
+      <div
+        className={`relative overflow-hidden rounded-3xl p-6 sm:p-8 text-[#F2F7F4] shadow-xl ${
+          ui.isDark
+            ? 'minty-hero-dark border border-[#245946] shadow-black/35'
+            : 'minty-hero-light shadow-[#0F3D2E]/20'
+        }`}
+      >
+        {/* Subtle ambient radial glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-20 -right-16 w-64 h-64 rounded-full opacity-20 blur-3xl bg-[#7EE2B8]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 left-10 w-56 h-56 rounded-full opacity-10 blur-3xl bg-[#F2B134]"
+        />
+
+        <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-5">
           <div>
-            <p className={`text-xs font-bold uppercase tracking-wider ${ui.muted}`}>
+            <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#A9D6C3]">
               Safe to spend until salary day
             </p>
-            <p className={`text-4xl sm:text-5xl font-extrabold tracking-tight mt-1 tabular-nums ${metrics.safeToSpend < 0 ? ui.outflowText : ''}`}>
+            <p className={`text-4xl sm:text-5xl font-extrabold tracking-tight mt-1.5 tabular-nums ${metrics.safeToSpend < 0 ? 'text-[#FF9E99]' : 'text-white'}`}>
               {formatINR(metrics.safeToSpend, hideBalances)}
             </p>
             <button
               onClick={() => setBreakdownOpen((v) => !v)}
-              className={`mt-2 inline-flex items-center gap-1 text-xs font-bold ${ui.accentText}`}
+              className="mt-2.5 inline-flex items-center gap-1 text-xs font-bold text-[#7EE2B8] hover:text-[#9BEBC9] transition"
             >
               <span>{breakdownOpen ? 'Hide calculation' : 'See calculation breakdown'}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ${breakdownOpen ? 'rotate-180' : ''}`} />
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button onClick={onAdd} className={`px-5 py-2.5 rounded-full text-xs active:scale-[0.97] transition flex items-center gap-1.5 ${ui.cta}`}>
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              onClick={onAdd}
+              className="px-5 py-2.5 rounded-full text-xs font-bold bg-[#7EE2B8] hover:bg-[#93E8C5] text-[#071913] active:scale-[0.97] transition flex items-center gap-1.5 shadow-md shadow-black/15"
+            >
               <Plus className="w-4 h-4" /> Log Entry
             </button>
             <button
               onClick={() => onNavigate('invest', 'sip')}
-              className={`px-4 py-2.5 rounded-full text-xs font-bold transition active:scale-[0.97] ${ui.surface}`}
+              className="px-4 py-2.5 rounded-full text-xs font-bold bg-white/10 hover:bg-white/15 border border-white/15 text-white transition active:scale-[0.97]"
             >
               Step-Up SIP
             </button>
           </div>
         </div>
 
-        <div className="minty-accordion" data-open={breakdownOpen}>
+        <div className="relative minty-accordion" data-open={breakdownOpen}>
           <div>
-            <div className={`mt-4 pt-4 border-t grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums ${ui.border}`}>
-              <div className={`p-3 rounded-2xl ${ui.surface}`}>
-                <p className={ui.muted}>Liquid Bank Balance</p>
-                <p className="text-sm font-extrabold mt-0.5">{formatINR(data.profile.bankBalance, hideBalances)}</p>
+            <div className="mt-5 pt-4 border-t border-white/12 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums">
+              <div className="p-3.5 rounded-2xl bg-white/[0.08] border border-white/10">
+                <p className="text-[#A9D6C3]">Liquid Bank Balance</p>
+                <p className="text-sm font-extrabold text-white mt-0.5">{formatINR(data.profile.bankBalance, hideBalances)}</p>
               </div>
-              <div className={`p-3 rounded-2xl ${ui.surface}`}>
-                <p className={ui.muted}>Upcoming Unpaid EMIs</p>
-                <p className={`text-sm font-extrabold mt-0.5 ${ui.outflowText}`}>−{formatINR(metrics.unpaidUpcomingEmis, hideBalances)}</p>
+              <div className="p-3.5 rounded-2xl bg-white/[0.08] border border-white/10">
+                <p className="text-[#A9D6C3]">Upcoming Unpaid EMIs</p>
+                <p className="text-sm font-extrabold text-[#FF9E99] mt-0.5">−{formatINR(metrics.unpaidUpcomingEmis, hideBalances)}</p>
               </div>
-              <div className={`p-3 rounded-2xl ${ui.surface}`}>
-                <p className={ui.muted}>Safety Buffer</p>
-                <p className="text-sm font-extrabold mt-0.5 text-[#F2B134]">−{formatINR(data.profile.monthlyBuffer, hideBalances)}</p>
+              <div className="p-3.5 rounded-2xl bg-white/[0.08] border border-white/10">
+                <p className="text-[#A9D6C3]">Safety Buffer</p>
+                <p className="text-sm font-extrabold text-[#F2B134] mt-0.5">−{formatINR(data.profile.monthlyBuffer, hideBalances)}</p>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Animated Net Worth Vein Line Card */}
+      {/* Real 6-Month Cash Flow + Net Worth Card */}
       <div className={`rounded-3xl p-6 ${ui.card}`}>
-        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
-            <p className={`text-xs font-bold uppercase tracking-wider ${ui.muted}`}>Net Worth (Assets − Loans)</p>
+            <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>Net Worth (Assets − Loans)</p>
             <p className="text-2xl sm:text-3xl font-extrabold tabular-nums mt-0.5">{formatINR(metrics.netWorth, hideBalances)}</p>
           </div>
-          {metrics.pledgedAssets > 0 && (
-            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#F2B134]/15 text-[#F2B134]">
-              Includes {formatINR(metrics.pledgedAssets, hideBalances)} pledged collateral
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {metrics.pledgedAssets > 0 && (
+              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#F2B134]/15 text-[#F2B134]">
+                Includes {formatINR(metrics.pledgedAssets, hideBalances)} pledged
+              </span>
+            )}
+            <div className={`inline-flex items-center gap-3 px-3 py-1.5 rounded-full text-[10px] font-bold ${ui.surface}`}>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#7EE2B8]" /> Inflow</span>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#F2B134]" /> Outflow + Invest</span>
+            </div>
+          </div>
         </div>
 
-        {/* SVG vein styled like Minty logo central vein */}
-        <div className="w-full overflow-hidden rounded-2xl">
-          <svg viewBox="0 0 600 130" className="w-full h-28 sm:h-32" preserveAspectRatio="none" aria-label="Net worth vein curve">
-            {/* Soft background curve */}
-            <path
-              d="M 10 105 C 120 95, 190 50, 260 66 C 320 80, 410 42, 575 22"
-              fill="none"
-              stroke={ui.isDark ? '#1E493A' : '#E3ECE0'}
-              strokeWidth="3"
-              strokeLinecap="round"
-            />
-            {/* Animated Minty vein line */}
-            <path
-              key={`${metrics.netWorth}-${selectedMonth}`}
-              className="vein-path"
-              d="M 10 105 C 120 95, 190 50, 260 66 C 320 80, 410 42, 575 22"
-              fill="none"
-              stroke="#7EE2B8"
-              strokeWidth="4.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            {/* Marigold goal/tip dot */}
-            <circle cx="575" cy="22" r="8" fill="#F2B134" className="pulse-ring" />
-            <circle cx="575" cy="22" r="6" fill="#F2B134" />
-          </svg>
-        </div>
+        {/* Real Interactive 6-Month Bar Chart */}
+        {hasAnyFlowLogs ? (
+          <div className="space-y-3">
+            <div className={`rounded-2xl p-4 border ${ui.border} ${ui.isDark ? 'bg-[#0A2018]' : 'bg-[#F8FAF6]'}`}>
+              <div className="grid grid-cols-6 gap-2 sm:gap-4 items-end h-32">
+                {flowSeries.map((m, idx) => {
+                  const incPct = m.income > 0 ? Math.max(8, (m.income / maxFlowVal) * 100) : 0;
+                  const outTotal = m.expenses + m.investments;
+                  const outPct = outTotal > 0 ? Math.max(8, (outTotal / maxFlowVal) * 100) : 0;
+                  const isActive = idx === activeBarIdx;
+                  return (
+                    <button
+                      key={m.ym}
+                      type="button"
+                      onMouseEnter={() => setHoveredMonthIdx(idx)}
+                      onFocus={() => setHoveredMonthIdx(idx)}
+                      onClick={() => setHoveredMonthIdx(idx)}
+                      className={`group flex flex-col items-center gap-2 h-full justify-end rounded-xl px-1 pt-1 transition ${
+                        isActive ? (ui.isDark ? 'bg-white/[0.04]' : 'bg-[#0F3D2E]/[0.04]') : 'opacity-75 hover:opacity-100'
+                      }`}
+                      aria-label={`${m.label}: Income ${formatINR(m.income, hideBalances)}, Outflow ${formatINR(outTotal, hideBalances)}`}
+                    >
+                      <div className="w-full flex items-end justify-center gap-1 h-24">
+                        <div
+                          className="w-2.5 sm:w-4 rounded-t-md bg-[#7EE2B8] transition-all duration-500 ease-out"
+                          style={{ height: `${incPct}%`, minHeight: m.income > 0 ? '4px' : '0px' }}
+                        />
+                        <div
+                          className="w-2.5 sm:w-4 rounded-t-md bg-[#F2B134] transition-all duration-500 ease-out"
+                          style={{ height: `${outPct}%`, minHeight: outTotal > 0 ? '4px' : '0px' }}
+                        />
+                      </div>
+                      <span className={`text-[10px] font-bold ${isActive ? ui.accentText : ui.muted}`}>{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activeBar && (
+                <div className={`mt-3 pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums ${ui.border}`}>
+                  <span className="font-extrabold">{activeBar.label}</span>
+                  <div className="flex flex-wrap gap-3">
+                    <span className={ui.muted}>In <strong className={ui.accentText}>{formatShortINR(activeBar.income, hideBalances)}</strong></span>
+                    <span className={ui.muted}>Spend <strong className={ui.outflowText}>{formatShortINR(activeBar.expenses, hideBalances)}</strong></span>
+                    <span className={ui.muted}>Invest <strong>{formatShortINR(activeBar.investments, hideBalances)}</strong></span>
+                    <span className={ui.muted}>
+                      Net <strong className={activeBar.saved - activeBar.investments >= 0 ? ui.accentText : ui.outflowText}>
+                        {formatShortINR(activeBar.saved - activeBar.investments, hideBalances)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className={`rounded-2xl p-6 border border-dashed text-center ${ui.border} ${ui.isDark ? 'bg-[#0A2018]/60' : 'bg-[#F8FAF6]'}`}>
+            <p className={`text-xs font-semibold ${ui.muted}`}>
+              Your real 6-month cash flow chart will appear here automatically once you log transactions.
+            </p>
+          </div>
+        )}
 
         {/* 4 Interactive Branches */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4 tabular-nums">
-          {branches.map((b, i) => (
-            <button
-              key={b.label}
-              onClick={() => onNavigate(b.tab, b.sub)}
-              style={{ animationDelay: `${i * 55}ms` }}
-              className={`text-left p-3.5 rounded-2xl branch-pop active:scale-[0.97] transition ${ui.surface}`}
-            >
-              <div className="flex items-center gap-2 mb-1">
-                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: b.color }} />
-                <span className={`text-xs font-bold ${ui.muted}`}>{b.label}</span>
-              </div>
-              <p className="text-lg font-extrabold">{formatINR(b.value, hideBalances)}</p>
-            </button>
-          ))}
+          {branches.map((b, i) => {
+            const Icon = b.icon;
+            return (
+              <button
+                key={b.label}
+                onClick={() => onNavigate(b.tab, b.sub)}
+                style={{ animationDelay: `${i * 55}ms` }}
+                className={`text-left p-4 rounded-2xl border border-transparent branch-pop active:scale-[0.97] transition ${ui.surface} ${ui.cardInteractive}`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className={`text-xs font-bold ${ui.muted}`}>{b.label}</span>
+                  <span className={`w-7 h-7 rounded-xl flex items-center justify-center ${ui.isDark ? 'bg-white/[0.06]' : 'bg-white/80'}`}>
+                    <Icon className="w-3.5 h-3.5" style={{ color: b.dot }} />
+                  </span>
+                </div>
+                <p className="text-lg sm:text-xl font-extrabold">{formatINR(b.value, hideBalances)}</p>
+                {b.delta && (
+                  <p className={`text-[10px] font-bold mt-1 ${b.delta.positive ? (ui.isDark ? 'text-[#7EE2B8]' : 'text-[#1E6B4F]') : ui.outflowText}`}>
+                    {b.delta.text}
+                  </p>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Money Health (3 Plain Indicators) */}
+      {/* Money Health (3 Color-Coded Indicators with Target Ticks) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
         <div className={`rounded-3xl p-5 ${ui.card}`}>
-          <p className={`text-xs font-bold uppercase tracking-wider ${ui.muted}`}>Savings Rate</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>Savings Rate</p>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : savingsStatus.badge}`}>
+              {savingsStatus.label}
+            </span>
+          </div>
           <p className="text-2xl font-extrabold mt-1">
             {metrics.takeHomeRef > 0 ? `${metrics.savingsRate.toFixed(1)}%` : '—'}
           </p>
-          <div className={`h-2 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
+          <div className={`relative h-2.5 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
             <div
-              className="h-full rounded-full bg-[#7EE2B8] transition-all duration-700 ease-out"
+              className={`h-full rounded-full transition-all duration-700 ease-out ${savingsStatus.bar}`}
               style={{ width: `${Math.max(0, Math.min(100, metrics.savingsRate))}%` }}
             />
+            <span title="20% healthy benchmark" className={`absolute top-0 bottom-0 left-[20%] w-0.5 ${ui.isDark ? 'bg-white/40' : 'bg-[#0F3D2E]/30'}`} />
           </div>
           <p className={`text-[11px] mt-2 ${ui.muted}`}>
-            Surplus + investments in {formatMonthLabel(selectedMonth)}
+            Surplus + investments · target 20%+
           </p>
         </div>
 
         <div className={`rounded-3xl p-5 ${ui.card}`}>
-          <p className={`text-xs font-bold uppercase tracking-wider ${ui.muted}`}>EMI Share of Take-Home</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>EMI Share</p>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : emiStatus.badge}`}>
+              {emiStatus.label}
+            </span>
+          </div>
           <p className="text-2xl font-extrabold mt-1">
             {metrics.takeHomeRef > 0 ? `${metrics.emiSharePct.toFixed(1)}%` : '—'}
           </p>
-          <div className={`h-2 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
+          <div className={`relative h-2.5 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
             <div
-              className="h-full rounded-full bg-[#F2B134] transition-all duration-700 ease-out"
+              className={`h-full rounded-full transition-all duration-700 ease-out ${emiStatus.bar}`}
               style={{ width: `${Math.max(0, Math.min(100, metrics.emiSharePct))}%` }}
             />
+            <span title="35% comfort cap" className={`absolute top-0 bottom-0 left-[35%] w-0.5 ${ui.isDark ? 'bg-white/40' : 'bg-[#0F3D2E]/30'}`} />
           </div>
           <p className={`text-[11px] mt-2 ${ui.muted}`}>
-            {formatINR(metrics.monthlyEmiCommitment, hideBalances)} / mo across {metrics.activeEmis.length} active EMI{metrics.activeEmis.length === 1 ? '' : 's'}
+            {formatINR(metrics.monthlyEmiCommitment, hideBalances)} / mo · {metrics.activeEmis.length} active
           </p>
         </div>
 
         <button
           onClick={() => onNavigate('invest', 'goals')}
-          className={`text-left rounded-3xl p-5 active:scale-[0.99] transition ${ui.card}`}
+          className={`text-left rounded-3xl p-5 active:scale-[0.99] transition ${ui.card} ${ui.cardInteractive}`}
         >
-          <p className={`text-xs font-bold uppercase tracking-wider ${ui.muted}`}>Emergency Fund</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>Emergency Fund</p>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : efStatus.badge}`}>
+              {efStatus.label}
+            </span>
+          </div>
           <p className="text-2xl font-extrabold mt-1">
             {metrics.monthlyEssentialAvg > 0 ? `${metrics.efMonthsCovered.toFixed(1)} mo` : '—'}
           </p>
-          <div className={`h-2 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
+          <div className={`h-2.5 rounded-full overflow-hidden mt-3 ${ui.surface}`}>
             <div
-              className="h-full rounded-full bg-[#7EE2B8] transition-all duration-700 ease-out"
-              style={{
-                width: `${metrics.efTargetMonths > 0 ? Math.min(100, (metrics.efMonthsCovered / metrics.efTargetMonths) * 100) : 0}%`
-              }}
+              className={`h-full rounded-full transition-all duration-700 ease-out ${efStatus.bar}`}
+              style={{ width: `${efPct}%` }}
             />
           </div>
           <p className={`text-[11px] mt-2 ${ui.muted}`}>{metrics.efBasisLabel}</p>
         </button>
       </div>
 
-      {/* Empty State Prompt */}
+      {/* Quick-Start Empty State Launchpad */}
       {isCompletelyEmpty && (
-        <div className={`rounded-3xl p-6 text-center ${ui.card}`}>
-          <p className="text-sm font-extrabold">Your calm, empty canvas is ready</p>
-          <p className={`text-xs mt-1 max-w-md mx-auto ${ui.muted}`}>
-            Log your first income, expense, or SIP using the <strong>+ Add</strong> button to light up your monthly charts and rolling emergency fund.
+        <div className={`rounded-3xl p-6 text-center space-y-3 ${ui.card}`}>
+          <p className="text-sm font-extrabold">Start tracking in 3 taps</p>
+          <p className={`text-xs max-w-md mx-auto ${ui.muted}`}>
+            Add your first entry below to populate your cash flow chart, savings rate, and rolling emergency fund.
           </p>
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            <button onClick={onAdd} className={`px-4 py-2 rounded-full text-xs active:scale-95 transition ${ui.cta}`}>
+              + Log Income or Expense
+            </button>
+            <button onClick={() => onNavigate('invest', 'portfolio')} className={`px-4 py-2 rounded-full text-xs font-bold transition ${ui.surface}`}>
+              + Add Investment
+            </button>
+            <button onClick={() => onNavigate('transactions', 'emis')} className={`px-4 py-2 rounded-full text-xs font-bold transition ${ui.surface}`}>
+              + Add EMI
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -4018,6 +4262,7 @@ function SettingsModal({
   showToast
 }) {
   const fileRef = useRef(null);
+  const [section, setSection] = useState('general');
   const [newPin, setNewPin] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -4074,106 +4319,151 @@ function SettingsModal({
     showToast('4-digit PIN enabled');
   };
 
+  const tabs = [
+    { id: 'general', label: 'General' },
+    { id: 'sync', label: 'Sync' },
+    { id: 'security', label: 'Security' },
+    { id: 'data', label: 'Data' }
+  ];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-      <div className={`w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-minty-sheet ${ui.card}`}>
+      <div className={`w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-minty-sheet ${ui.card}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <MintyLogo size={32} />
             <div>
-              <h3 className="text-base font-extrabold">Settings & Backup</h3>
-              <p className={`text-[11px] ${ui.muted}`}>Local-first storage · minty_os_v3</p>
+              <h3 className="text-base font-extrabold">Settings</h3>
+              <p className={`text-[11px] ${ui.muted}`}>Local-first · {authUser ? 'Cloud connected' : 'Device only'}</p>
             </div>
           </div>
-          <button onClick={onClose} className={`p-1.5 rounded-full ${ui.surface}`}><X className="w-4 h-4" /></button>
+          <button onClick={onClose} className={`p-2 rounded-full ${ui.surface}`} aria-label="Close settings"><X className="w-4 h-4" /></button>
         </div>
 
-        {/* Profile quick edits */}
-        <div className={`p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-3 ${ui.surface}`}>
-          <div>
-            <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Bank Balance (₹)</label>
-            <input type="text" inputMode="numeric" defaultValue={data.profile.bankBalance || ''} onBlur={(e) => updateProfile({ bankBalance: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
-          </div>
-          <div>
-            <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Monthly Buffer (₹)</label>
-            <input type="text" inputMode="numeric" defaultValue={data.profile.monthlyBuffer || ''} onBlur={(e) => updateProfile({ monthlyBuffer: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
-          </div>
-          <div>
-            <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Salary Day (1–28)</label>
-            <input type="text" inputMode="numeric" defaultValue={data.profile.salaryDay || 1} onBlur={(e) => updateProfile({ salaryDay: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })} className={`w-full px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
-          </div>
-          <div>
-            <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Essential Fallback (₹)</label>
-            <input type="text" inputMode="numeric" defaultValue={data.profile.essentialBaselineFallback || ''} onBlur={(e) => updateProfile({ essentialBaselineFallback: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
-          </div>
-        </div>
-
-        {/* Supabase Cloud Sync */}
-        <CloudSyncCard
-          ui={ui}
-          user={authUser}
-          syncStatus={syncStatus}
-          lastSyncedAt={lastSyncedAt}
-          onSyncNow={onSyncNow}
-          onPullNow={onPullNow}
-          showToast={showToast}
-        />
-
-        {/* App Lock */}
-        <div className={`p-4 rounded-2xl space-y-2.5 ${ui.surface}`}>
-          <p className="text-xs font-extrabold flex items-center gap-1.5"><Lock className="w-3.5 h-3.5 text-[#F2B134]" /> App Lock (4-Digit PIN)</p>
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={4}
-              value={newPin}
-              onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-              placeholder="Set 4-digit PIN"
-              className={`w-36 px-3 py-1.5 rounded-xl text-xs font-bold ${ui.input}`}
-            />
-            <button onClick={savePin} className={`px-3.5 py-1.5 rounded-xl text-xs ${ui.cta}`}>Save PIN</button>
-            {data.profile.appLockEnabled && (
-              <>
-                <button onClick={onLockNow} className={`px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#F2B134] text-[#071913]`}>Lock Now</button>
-                <button onClick={() => { updateProfile({ appLockEnabled: false, pinHash: '' }); showToast('PIN disabled'); }} className={`px-3 py-1.5 rounded-xl text-xs font-bold ${ui.outflowBg}`}>Disable</button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Portability */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <button onClick={exportJson} className={`py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 ${ui.cta}`}><Download className="w-3.5 h-3.5" /> JSON</button>
-          <button onClick={() => fileRef.current?.click()} className={`py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 ${ui.surface}`}><Upload className="w-3.5 h-3.5" /> Restore</button>
-          <button onClick={() => exportCsv('month')} className={`py-2.5 rounded-xl text-xs font-bold ${ui.surface}`}>CSV (Mo)</button>
-          <button onClick={() => exportCsv('all')} className={`py-2.5 rounded-xl text-xs font-bold ${ui.surface}`}>CSV (All)</button>
-          <input ref={fileRef} type="file" accept=".json" onChange={restoreJson} className="hidden" />
-        </div>
-
-        {/* Reset */}
-        <div className="flex justify-end pt-1">
-          {!confirmReset ? (
-            <button onClick={() => setConfirmReset(true)} className={`text-xs font-bold flex items-center gap-1 ${ui.outflowText}`}>
-              <RotateCcw className="w-3.5 h-3.5" /> Reset All Data
+        {/* Calm Segmented Section Tabs */}
+        <div className={`grid grid-cols-4 gap-1 p-1 rounded-2xl ${ui.surface}`}>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSection(t.id)}
+              className={`py-2 rounded-xl text-xs font-bold transition ${
+                section === t.id
+                  ? ui.isDark
+                    ? 'bg-[#0E2B21] text-[#7EE2B8] shadow-sm'
+                    : 'bg-white text-[#0F3D2E] shadow-sm'
+                  : ui.muted
+              }`}
+            >
+              {t.label}
             </button>
-          ) : (
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  setData(getEmptyState());
-                  setConfirmReset(false);
-                  onClose();
-                  showToast('Workspace reset');
-                }}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#B94A48] text-white"
-              >
-                Confirm Reset
-              </button>
-              <button onClick={() => setConfirmReset(false)} className={`px-3 py-1.5 rounded-xl text-xs font-bold ${ui.surface}`}>Cancel</button>
-            </div>
-          )}
+          ))}
         </div>
+
+        {section === 'general' && (
+          <div className={`p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-3 animate-minty-fade ${ui.surface}`}>
+            <div className="sm:col-span-2">
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Display Name</label>
+              <input type="text" defaultValue={data.profile.name || ''} placeholder="Optional first name" onBlur={(e) => updateProfile({ name: e.target.value.trim() })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold ${ui.input}`} />
+            </div>
+            <div>
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Bank Balance (₹)</label>
+              <input type="text" inputMode="numeric" defaultValue={data.profile.bankBalance || ''} onBlur={(e) => updateProfile({ bankBalance: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
+            </div>
+            <div>
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Monthly Buffer (₹)</label>
+              <input type="text" inputMode="numeric" defaultValue={data.profile.monthlyBuffer || ''} onBlur={(e) => updateProfile({ monthlyBuffer: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
+            </div>
+            <div>
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Salary Day (1–28)</label>
+              <input type="text" inputMode="numeric" defaultValue={data.profile.salaryDay || 1} onBlur={(e) => updateProfile({ salaryDay: Math.min(28, Math.max(1, Number(e.target.value) || 1)) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
+            </div>
+            <div>
+              <label className={`text-[10px] font-bold block mb-1 ${ui.muted}`}>Essential Fallback (₹)</label>
+              <input type="text" inputMode="numeric" defaultValue={data.profile.essentialBaselineFallback || ''} onBlur={(e) => updateProfile({ essentialBaselineFallback: Math.max(0, Number(e.target.value.replace(/[^0-9.]/g, '')) || 0) })} className={`w-full px-3 py-2 rounded-xl text-xs font-bold tabular-nums ${ui.input}`} />
+            </div>
+          </div>
+        )}
+
+        {section === 'sync' && (
+          <div className="animate-minty-fade">
+            <CloudSyncCard
+              ui={ui}
+              user={authUser}
+              syncStatus={syncStatus}
+              lastSyncedAt={lastSyncedAt}
+              onSyncNow={onSyncNow}
+              onPullNow={onPullNow}
+              showToast={showToast}
+            />
+          </div>
+        )}
+
+        {section === 'security' && (
+          <div className={`p-4 rounded-2xl space-y-3 animate-minty-fade ${ui.surface}`}>
+            <div>
+              <p className="text-xs font-extrabold flex items-center gap-1.5"><Lock className="w-3.5 h-3.5 text-[#F2B134]" /> App Lock (4-Digit PIN)</p>
+              <p className={`text-[11px] mt-1 ${ui.muted}`}>Stored per device so mobile and desktop stay independent. Android uses BiometricPrompt automatically.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Set 4-digit PIN"
+                className={`w-36 px-3 py-2 rounded-xl text-xs font-bold ${ui.input}`}
+              />
+              <button onClick={savePin} className={`px-4 py-2 rounded-xl text-xs ${ui.cta}`}>Save PIN</button>
+              {data.profile.appLockEnabled && (
+                <>
+                  <button onClick={onLockNow} className="px-4 py-2 rounded-xl text-xs font-bold bg-[#F2B134] text-[#071913]">Lock Now</button>
+                  <button onClick={() => { updateProfile({ appLockEnabled: false, pinHash: '' }); showToast('PIN disabled'); }} className={`px-3 py-2 rounded-xl text-xs font-bold ${ui.outflowBg}`}>Disable</button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === 'data' && (
+          <div className="space-y-4 animate-minty-fade">
+            <div className="grid grid-cols-2 gap-2.5">
+              <button onClick={exportJson} className={`py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 ${ui.cta}`}><Download className="w-3.5 h-3.5" /> Export JSON Backup</button>
+              <button onClick={() => fileRef.current?.click()} className={`py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 ${ui.surface}`}><Upload className="w-3.5 h-3.5" /> Restore JSON</button>
+              <button onClick={() => exportCsv('month')} className={`py-3 rounded-2xl text-xs font-bold ${ui.surface}`}>Export CSV ({formatMonthLabel(selectedMonth, true)})</button>
+              <button onClick={() => exportCsv('all')} className={`py-3 rounded-2xl text-xs font-bold ${ui.surface}`}>Export CSV (All)</button>
+              <input ref={fileRef} type="file" accept=".json" onChange={restoreJson} className="hidden" />
+            </div>
+
+            <div className={`p-4 rounded-2xl border flex items-center justify-between gap-2 ${ui.border}`}>
+              <div>
+                <p className={`text-xs font-bold ${ui.outflowText}`}>Danger Zone</p>
+                <p className={`text-[11px] ${ui.muted}`}>Clear all local transactions, assets &amp; goals</p>
+              </div>
+              {!confirmReset ? (
+                <button onClick={() => setConfirmReset(true)} className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 ${ui.outflowBg}`}>
+                  <RotateCcw className="w-3.5 h-3.5" /> Reset
+                </button>
+              ) : (
+                <div className="flex gap-1.5">
+                  <button
+                    onClick={() => {
+                      setData(getEmptyState());
+                      setConfirmReset(false);
+                      onClose();
+                      showToast('Workspace reset');
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-bold bg-[#B94A48] text-white"
+                  >
+                    Confirm
+                  </button>
+                  <button onClick={() => setConfirmReset(false)} className={`px-3 py-2 rounded-xl text-xs font-bold ${ui.surface}`}>Cancel</button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
