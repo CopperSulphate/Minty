@@ -997,6 +997,15 @@ export default function App() {
     return () => cleanup();
   }, [addOpen, settingsOpen, activeTab]);
 
+  const showToast = useCallback((msg, type = 'success') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const updateProfile = useCallback((patch) => {
+    setData((prev) => ({ ...prev, profile: { ...prev.profile, ...patch } }));
+  }, []);
+
   const pullFromCloud = useCallback(async (userId, silent = false) => {
     if (!userId) return;
     setSyncStatus('syncing');
@@ -1080,15 +1089,6 @@ export default function App() {
     }, 1800);
     return () => clearTimeout(timer);
   }, [data, authUser, pushToCloud]);
-
-  const showToast = useCallback((msg, type = 'success') => {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 2600);
-  }, []);
-
-  const updateProfile = useCallback((patch) => {
-    setData((prev) => ({ ...prev, profile: { ...prev.profile, ...patch } }));
-  }, []);
 
   const categoryMap = useMemo(() => {
     const map = {};
