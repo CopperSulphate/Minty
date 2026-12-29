@@ -95,7 +95,8 @@ Deno.serve(async (req: Request) => {
 
   const geminiPayload: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: safeSysText }] },
-    contents: sanitizedContents
+    contents: sanitizedContents,
+    generationConfig: { maxOutputTokens: 1200 }
   };
   if (body.webSearch === true) {
     geminiPayload.tools = [{ google_search: {} }];

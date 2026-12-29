@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { isNativePlatform } from '../lib/platform';
 
 interface CloudSyncCardProps {
   ui: any;
@@ -26,12 +27,6 @@ const GithubIcon = () => (
   </svg>
 );
 
-const AppleIcon = () => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4 shrink-0" aria-hidden="true">
-    <path d="M16.36 12.64c-.02-2.27 1.85-3.36 1.94-3.42-1.06-1.55-2.71-1.76-3.29-1.78-1.4-.14-2.74.83-3.45.83-.72 0-1.82-.81-2.99-.79-1.54.02-2.96.9-3.75 2.28-1.6 2.77-.41 6.87 1.15 9.12.76 1.1 1.67 2.34 2.86 2.29 1.15-.05 1.58-.74 2.97-.74 1.38 0 1.77.74 2.99.72 1.24-.02 2.02-1.12 2.78-2.23.88-1.28 1.24-2.52 1.26-2.58-.03-.01-2.45-.94-2.47-3.7ZM14.12 5.95c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.51 2.69-1.27Z" />
-  </svg>
-);
-
 export function CloudSyncCard({
   ui,
   user,
@@ -47,7 +42,7 @@ export function CloudSyncCard({
   const [showPassword, setShowPassword] = useState(false);
   const [inlineErr, setInlineErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | 'apple' | null>(null);
+  const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | null>(null);
 
   if (!isSupabaseConfigured || !supabase) {
     return (
@@ -60,7 +55,7 @@ export function CloudSyncCard({
     );
   }
 
-  const handleOAuth = async (provider: 'google' | 'github' | 'apple') => {
+  const handleOAuth = async (provider: 'google' | 'github') => {
     setInlineErr('');
     setOauthBusy(provider);
     try {
@@ -72,11 +67,12 @@ export function CloudSyncCard({
       });
       if (error) throw error;
     } catch (err: any) {
-      const label = provider === 'google' ? 'Google' : provider === 'github' ? 'GitHub' : 'Apple';
+      const label = provider === 'google' ? 'Google' : 'GitHub';
       const raw = err?.message || '';
-      const msg = raw.toLowerCase().includes('not enabled') || raw.toLowerCase().includes('unsupported provider')
-        ? `${label} sign-in isn't enabled yet. Turn it on in Supabase Authentication → Providers.`
-        : raw || `Could not sign in with ${label}.`;
+      const msg =
+        raw.toLowerCase().includes('not enabled') || raw.toLowerCase().includes('unsupported provider')
+          ? `${label} sign-in isn't available yet. Please use email and password below.`
+          : `Could not sign in with ${label}. Please try email and password below.`;
       setInlineErr(msg);
       showToast(msg, 'error');
       setOauthBusy(null);
@@ -101,7 +97,7 @@ export function CloudSyncCard({
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
-        showToast('Signed in — checking cloud backup');
+        showToast('Signed in — syncing Minty');
       }
       setPassword('');
     } catch (err: any) {
@@ -198,34 +194,6 @@ export function CloudSyncCard({
         </div>
       </div>
 
-      {/* Social OAuth providers */}
-      <div className="grid grid-cols-3 gap-2">
-        {[
-          { id: 'google' as const, label: 'Google', icon: <GoogleIcon /> },
-          { id: 'github' as const, label: 'GitHub', icon: <GithubIcon /> },
-          { id: 'apple' as const, label: 'Apple', icon: <AppleIcon /> }
-        ].map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            disabled={busy || oauthBusy !== null}
-            onClick={() => handleOAuth(p.id)}
-            className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${ui.border} ${
-              ui.isDark ? 'bg-[#0E2B21] hover:border-[#7EE2B8]' : 'bg-white hover:border-[#0F3D2E]'
-            }`}
-          >
-            {p.icon}
-            <span>{oauthBusy === p.id ? '...' : p.label}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="flex items-center gap-2">
-        <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
-        <span className={`text-[10px] font-semibold uppercase tracking-wider ${ui.muted}`}>or with email</span>
-        <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
-      </div>
-
       <form onSubmit={handleAuth} className="space-y-2">
         <input
           type="email"
@@ -257,6 +225,35 @@ export function CloudSyncCard({
           {busy ? 'Please wait...' : mode === 'signup' ? 'Create Free Account & Sync' : 'Sign In & Sync'}
         </button>
       </form>
+
+      {!isNativePlatform() && (
+        <>
+          <div className="flex items-center gap-2">
+            <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
+            <span className={`text-[10px] font-semibold uppercase tracking-wider ${ui.muted}`}>or continue with</span>
+            <div className={`h-px flex-1 ${ui.isDark ? 'bg-[#1E493A]' : 'bg-[#D7E2D4]'}`} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { id: 'google' as const, label: 'Google', icon: <GoogleIcon /> },
+              { id: 'github' as const, label: 'GitHub', icon: <GithubIcon /> }
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                disabled={busy || oauthBusy !== null}
+                onClick={() => handleOAuth(p.id)}
+                className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border flex items-center justify-center gap-1.5 transition disabled:opacity-50 ${ui.border} ${
+                  ui.isDark ? 'bg-[#0E2B21] hover:border-[#7EE2B8]' : 'bg-white hover:border-[#0F3D2E]'
+                }`}
+              >
+                {p.icon}
+                <span>{oauthBusy === p.id ? '...' : p.label}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -23,9 +23,11 @@ import {
   EmiAmortizationChart,
   EmergencyRunwayGauge
 } from './components/MintyCharts';
-import { RecurringCard } from './components/RecurringCard';
+import { RecurringCard, isRecurringPostedForMonth, markRecurringPosted } from './components/RecurringCard';
 import { buildDemoState } from './lib/demoData';
-import { getByokGeminiKey, setByokGeminiKey, invokeByokGemini } from './lib/byokAi';
+import { getByokGeminiKey, setByokGeminiKey, invokeByokGemini, testByokGeminiKey } from './lib/byokAi';
+import { parseCsvTransactions } from './lib/csvImport';
+import { searchMutualFunds, fetchLatestNav } from './lib/mfApi';
 
 // ============================================================================
 // INLINE SVG ICONS (REACT 18 NATIVE — ZERO EXTERNAL ICON VERSION MISMATCH)
@@ -362,14 +364,20 @@ function computeStepUpSip(monthlySip, stepUpPct, returnPct, years, inflationPct)
   };
 }
 
-// Compute EMI principal/interest split & prepayment savings when principal & annualRate are provided
+// Helper: Credit Card & Cash entries do not directly move bank balance
+function affectsBankBalance(entry) {
+  if (!entry) return false;
+  return entry.paymentMethod !== 'Credit Card' && entry.paymentMethod !== 'Cash';
+}
+
+// Compute EMI principal/interest split & prepayment savings (handles 0% rate & infeasible EMI)
 function computeEmiPrepayment(principal, annualRate, monthlyEmi, remainingMonths, extraMonthly = 0) {
-  if (!principal || !annualRate || principal <= 0 || annualRate <= 0 || remainingMonths <= 0) {
+  if (!principal || principal <= 0 || remainingMonths <= 0 || monthlyEmi <= 0) {
     return null;
   }
-  const r = annualRate / 100 / 12;
+  const r = Math.max(0, Number(annualRate) || 0) / 100 / 12;
   const simulate = (extra) => {
-    let bal = principal;
+    let bal = Number(principal);
     let totalInterest = 0;
     let months = 0;
     const maxIter = Math.max(remainingMonths * 2, 600);
@@ -377,7 +385,6 @@ function computeEmiPrepayment(principal, annualRate, monthlyEmi, remainingMonths
       const interest = bal * r;
       let payment = monthlyEmi + extra;
       if (payment <= interest) {
-        // Payment doesn't cover interest
         return { months: remainingMonths, totalInterest: interest * remainingMonths, infeasible: true };
       }
       if (bal + interest < payment) {
@@ -403,7 +410,8 @@ function computeEmiPrepayment(principal, annualRate, monthlyEmi, remainingMonths
     newMonths: withExtra.months,
     newInterest: Math.round(withExtra.totalInterest),
     interestSaved: Math.max(0, Math.round(base.totalInterest - withExtra.totalInterest)),
-    monthsSaved: Math.max(0, base.months - withExtra.months)
+    monthsSaved: Math.max(0, base.months - withExtra.months),
+    infeasible: Boolean(base.infeasible)
   };
 }
 
@@ -571,8 +579,9 @@ function MintyStyles({ isDark = false }) {
         height: 22px;
         cursor: pointer;
       }
-      input[type="range"]:focus {
-        outline: none;
+      input[type="range"]:focus-visible {
+        outline: 2px solid #7EE2B8;
+        outline-offset: 2px;
       }
       input[type="range"]::-webkit-slider-runnable-track {
         height: 6px;
@@ -1042,10 +1051,10 @@ export default function App() {
     };
   }, []);
 
-  const showToast = useCallback((msg, type = 'success') => {
+  const showToast = useCallback((msg, type = 'success', undoAction = null) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ msg, type });
-    toastTimerRef.current = setTimeout(() => setToast(null), type === 'error' ? 4500 : 2800);
+    setToast({ msg, type, undoAction });
+    toastTimerRef.current = setTimeout(() => setToast(null), undoAction ? 5200 : type === 'error' ? 4500 : 2800);
   }, []);
 
   const updateProfile = useCallback((patch) => {
@@ -1080,8 +1089,12 @@ export default function App() {
       setSyncStatus('synced');
       if (!silent) showToast('Restored from cloud');
     } else {
-      const pushed = await pushCloudState(userId, dataRef.current);
-      if (pushed.error) {
+      const pushed = dataRef.current?.isDemo
+        ? { error: 'demo_skipped', updatedAt: null }
+        : await pushCloudState(userId, dataRef.current);
+      if (pushed.error === 'demo_skipped') {
+        setSyncStatus('idle');
+      } else if (pushed.error) {
         setSyncStatus('error');
       } else {
         setSyncMeta({ lastSyncedAt: pushed.updatedAt, dirty: false });
@@ -1094,6 +1107,10 @@ export default function App() {
 
   const pushToCloud = useCallback(async (userId, stateToPush, silent = false) => {
     if (!userId) return;
+    if (stateToPush?.isDemo) {
+      if (!silent) showToast('Exit Demo mode before backing up to cloud', 'error');
+      return;
+    }
     setSyncStatus('syncing');
     const res = await pushCloudState(userId, stateToPush);
     if (res.error) {
@@ -1127,8 +1144,9 @@ export default function App() {
     };
   }, [pullFromCloud]);
 
-  // Debounced offline-first auto-push when signed in
+  // Debounced offline-first auto-push when signed in (never sync Demo Mode)
   useEffect(() => {
+    if (data?.isDemo) return;
     if (skipNextPushRef.current) {
       skipNextPushRef.current = false;
       return;
@@ -1144,6 +1162,51 @@ export default function App() {
     }, 1800);
     return () => clearTimeout(timer);
   }, [data, authUser, pushToCloud]);
+
+  // Auto-post due recurring rules marked autoPost: true on app open
+  useEffect(() => {
+    const today = new Date();
+    const curMonth = getCurrentYYYYMM();
+    const dueAuto = (data.recurring || []).filter((it) => {
+      if (!it.autoPost) return false;
+      if (isRecurringPostedForMonth(it, curMonth)) return false;
+      const clamped = clampDayForMonth(it.day, today.getFullYear(), today.getMonth());
+      return today.getDate() >= clamped;
+    });
+    if (dueAuto.length === 0) return;
+
+    setData((prev) => {
+      let bankDelta = 0;
+      const newTxs = dueAuto.map((it, idx) => {
+        const clamped = clampDayForMonth(it.day, today.getFullYear(), today.getMonth());
+        const txObj = {
+          id: `tx_auto_${Date.now()}_${idx}_${it.id}`,
+          type: it.type,
+          category: it.category,
+          amount: Number(it.amount),
+          paymentMethod: it.paymentMethod || 'Auto-Debit',
+          date: `${curMonth}-${String(clamped).padStart(2, '0')}`,
+          note: `${it.title} (Auto)`,
+          isEssential: Boolean((prev.categories || DEFAULT_CATEGORIES).find((c) => c.name === it.category)?.essential)
+        };
+        if (affectsBankBalance(txObj)) {
+          bankDelta += it.type === 'income' ? Number(it.amount) : -Number(it.amount);
+        }
+        return txObj;
+      });
+      const ids = new Set(dueAuto.map((d) => d.id));
+      return {
+        ...prev,
+        profile: prev.profile.autoUpdateBankBalance
+          ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + bankDelta) * 100) / 100 }
+          : prev.profile,
+        transactions: [...newTxs, ...prev.transactions],
+        recurring: (prev.recurring || []).map((x) => (ids.has(x.id) ? markRecurringPosted(x, curMonth) : x))
+      };
+    });
+    showToast(`Auto-posted ${dueAuto.length} due recurring entr${dueAuto.length === 1 ? 'y' : 'ies'}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const categoryMap = useMemo(() => {
     const map = {};
@@ -1315,7 +1378,7 @@ export default function App() {
       let nextProfile = prev.profile;
       if (prev.profile.autoUpdateBankBalance) {
         const signed = (entry) => {
-          if (!entry) return 0;
+          if (!affectsBankBalance(entry)) return 0;
           const amt = Number(entry.amount) || 0;
           return entry.type === 'income' ? amt : -amt;
         };
@@ -1323,7 +1386,7 @@ export default function App() {
         if (delta !== 0) {
           nextProfile = {
             ...prev.profile,
-            bankBalance: Math.max(0, Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100)
+            bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100
           };
         }
       }
@@ -1332,14 +1395,6 @@ export default function App() {
     setAddOpen(false);
     setEditingTx(null);
     showToast(tx.id ? 'Transaction updated' : 'Logged to Minty');
-  };
-
-  // Cycle Theme
-  const cycleTheme = () => {
-    const order = ['light', 'dark', 'system'];
-    const next = order[(order.indexOf(themePref) + 1) % order.length];
-    updateProfile({ theme: next });
-    showToast(`Theme: ${next.charAt(0).toUpperCase() + next.slice(1)}`);
   };
 
   // Onboarding gate
@@ -1466,9 +1521,12 @@ export default function App() {
               : <Settings className="w-4 h-4" />}
             {authUser && (
               <span
+                aria-label={`Sync status: ${syncStatus}`}
                 className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ${isDark ? 'ring-[#071913]' : 'ring-[#F6F8F3]'} ${
                   syncStatus === 'syncing'
                     ? 'bg-[#F2B134] animate-pulse'
+                    : syncStatus === 'conflict'
+                    ? 'bg-[#F2B134]'
                     : syncStatus === 'error'
                     ? 'bg-[#E37B75]'
                     : 'bg-[#7EE2B8]'
@@ -1487,6 +1545,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                if (typeof window !== 'undefined' && !window.confirm('Clear demo data and start fresh with your own numbers?')) return;
                 pauseSyncRef.current = true;
                 setSyncMeta({ dirty: false });
                 setData({ ...getEmptyState(), profile: { ...getEmptyState().profile, theme: data.profile.theme, onboarded: true } });
@@ -1691,17 +1750,30 @@ export default function App() {
         />
       )}
 
-      {/* Toast */}
+      {/* Toast (with optional Undo button) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed minty-toast-safe right-4 z-50 px-4 py-2.5 rounded-2xl text-xs font-bold shadow-lg flex items-center gap-2 animate-minty-fade ${
+          className={`fixed minty-toast-safe right-4 z-50 px-4 py-2.5 rounded-2xl text-xs font-bold shadow-lg flex items-center gap-2.5 animate-minty-fade ${
             toast.type === 'error' ? 'bg-[#B94A48] text-white' : 'bg-[#0F3D2E] text-[#7EE2B8] border border-[#7EE2B8]/30'
           }`}
         >
-          {toast.type === 'error' ? <AlertCircle className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+          {toast.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
           <span>{toast.msg}</span>
+          {toast.undoAction && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.undoAction();
+                if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+                setToast(null);
+              }}
+              className="px-2 py-0.5 rounded-full bg-[#7EE2B8] text-[#071913] text-[10px] font-extrabold shrink-0"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -2137,7 +2209,7 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onToggleHide
             <span className="font-bold">{formatMonthLabel(selectedMonth)}</span> snapshot
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-[#F2B134]/15 text-[#C98A0E] tabular-nums">
+        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold tabular-nums ${ui.amberBadge}`}>
           <Calendar className="w-3.5 h-3.5" /> Salary in {metrics.daysToSalary} day{metrics.daysToSalary === 1 ? '' : 's'}
         </span>
       </div>
@@ -2515,14 +2587,14 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
                   note: it.title,
                   isEssential: Boolean((prev.categories || DEFAULT_CATEGORIES).find((c) => c.name === it.category)?.essential)
                 };
-                const delta = it.type === 'income' ? Number(it.amount) : -Number(it.amount);
+                const delta = affectsBankBalance(newTx) ? (it.type === 'income' ? Number(it.amount) : -Number(it.amount)) : 0;
                 return {
                   ...prev,
-                  profile: prev.profile.autoUpdateBankBalance
-                    ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + delta) }
+                  profile: prev.profile.autoUpdateBankBalance && delta !== 0
+                    ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100 }
                     : prev.profile,
                   transactions: [newTx, ...prev.transactions],
-                  recurring: (prev.recurring || []).map((x) => (x.id === it.id ? { ...x, lastPostedMonth: selectedMonth } : x))
+                  recurring: (prev.recurring || []).map((x) => (x.id === it.id ? markRecurringPosted(x, selectedMonth) : x))
                 };
               });
               showToast(`Posted "${it.title}"`);
@@ -2534,8 +2606,7 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
                 let bankDelta = 0;
                 const newTxs = dueList.map((it, idx) => {
                   const clamped = clampDayForMonth(it.day, year, monthIdx);
-                  bankDelta += it.type === 'income' ? Number(it.amount) : -Number(it.amount);
-                  return {
+                  const txObj = {
                     id: `tx_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
                     type: it.type,
                     category: it.category,
@@ -2545,15 +2616,19 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
                     note: it.title,
                     isEssential: Boolean((prev.categories || DEFAULT_CATEGORIES).find((c) => c.name === it.category)?.essential)
                   };
+                  if (affectsBankBalance(txObj)) {
+                    bankDelta += it.type === 'income' ? Number(it.amount) : -Number(it.amount);
+                  }
+                  return txObj;
                 });
                 const dueIds = new Set(dueList.map((d) => d.id));
                 return {
                   ...prev,
-                  profile: prev.profile.autoUpdateBankBalance
-                    ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + bankDelta) }
+                  profile: prev.profile.autoUpdateBankBalance && bankDelta !== 0
+                    ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + bankDelta) * 100) / 100 }
                     : prev.profile,
                   transactions: [...newTxs, ...prev.transactions],
-                  recurring: (prev.recurring || []).map((x) => (dueIds.has(x.id) ? { ...x, lastPostedMonth: selectedMonth } : x))
+                  recurring: (prev.recurring || []).map((x) => (dueIds.has(x.id) ? markRecurringPosted(x, selectedMonth) : x))
                 };
               });
               showToast(`Posted ${dueList.length} recurring entries`);
@@ -2601,19 +2676,26 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
                   </button>
                   <button
                     onClick={() => {
-                      setData((prev) => {
-                        const delta = t.type === 'income' ? -Number(t.amount || 0) : Number(t.amount || 0);
-                        return {
+                      const deletedTx = t;
+                      const delta = affectsBankBalance(t) ? (t.type === 'income' ? -Number(t.amount || 0) : Number(t.amount || 0)) : 0;
+                      setData((prev) => ({
+                        ...prev,
+                        profile: prev.profile.autoUpdateBankBalance && delta !== 0
+                          ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100 }
+                          : prev.profile,
+                        transactions: prev.transactions.filter((x) => x.id !== t.id)
+                      }));
+                      showToast('Transaction deleted', 'success', () => {
+                        setData((prev) => ({
                           ...prev,
-                          profile: prev.profile.autoUpdateBankBalance
-                            ? { ...prev.profile, bankBalance: Math.max(0, Number(prev.profile.bankBalance || 0) + delta) }
+                          profile: prev.profile.autoUpdateBankBalance && delta !== 0
+                            ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) - delta) * 100) / 100 }
                             : prev.profile,
-                          transactions: prev.transactions.filter((x) => x.id !== t.id)
-                        };
+                          transactions: [deletedTx, ...prev.transactions]
+                        }));
                       });
-                      showToast('Transaction deleted');
                     }}
-                    className={`p-1.5 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
+                    className={`p-2 rounded-xl ${ui.muted} hover:text-[#B94A48]`}
                     aria-label="Delete"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -2694,6 +2776,7 @@ function TransactionsView({ ui, data, setData, metrics, selectedMonth, hideBalan
       {subTab === 'cashflow' && (
         <CashFlowSubTab
           ui={ui}
+          data={data}
           metrics={metrics}
           hideBalances={hideBalances}
           onAdd={onAdd}
@@ -2809,7 +2892,16 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
   return (
     <div className="space-y-4">
       <div className="flex justify-end">
-        <button onClick={() => setFormOpen((v) => !v)} className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}>
+        <button
+          onClick={() => {
+            if (formOpen) {
+              setEditingId(null);
+              setForm({ name: '', monthlyEmi: '', startDate: getCurrentYYYYMM(), tenureMonths: '', completedMonths: '0', dueDay: '5', principal: '', annualRate: '' });
+            }
+            setFormOpen((v) => !v);
+          }}
+          className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}
+        >
           {formOpen ? 'Close Form' : '+ Add EMI'}
         </button>
       </div>
@@ -2824,7 +2916,7 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
           <input type="text" inputMode="numeric" placeholder="Due day (1–31)" value={form.dueDay} onChange={(e) => setForm({ ...form, dueDay: e.target.value.replace(/[^0-9]/g, '').slice(0, 2) })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <input type="text" inputMode="numeric" placeholder="Principal ₹ (optional)" value={form.principal} onChange={(e) => setForm({ ...form, principal: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <input type="text" inputMode="decimal" placeholder="Annual Rate % (optional)" value={form.annualRate} onChange={(e) => setForm({ ...form, annualRate: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
-          <button type="submit" className={`sm:col-span-2 lg:col-span-4 py-2.5 rounded-xl text-xs ${ui.cta}`}>Save EMI</button>
+          <button type="submit" className={`sm:col-span-2 lg:col-span-4 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update EMI' : 'Save EMI'}</button>
         </form>
       )}
 
@@ -2962,7 +3054,7 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
   );
 }
 
-function CashFlowSubTab({ ui, metrics, hideBalances, onAdd }) {
+function CashFlowSubTab({ ui, data, metrics, hideBalances, onAdd }) {
   const anyLogs = metrics.cashFlow6M.some((m) => m.hasLogs);
   const maxVal = Math.max(1, ...metrics.cashFlow6M.flatMap((m) => [m.income, m.expenses + m.investments]));
 
@@ -2976,12 +3068,19 @@ function CashFlowSubTab({ ui, metrics, hideBalances, onAdd }) {
     );
   }
 
-  const essentialsSpend = Object.entries(metrics.monthCategorySpend || {}).reduce((sum, [cat, amt]) => {
-    const isEss = ['Rent', 'Groceries', 'Utilities', 'Transport', 'Health', 'EMIs', 'Insurance', 'Family Support'].includes(cat);
-    return sum + (isEss ? Number(amt) || 0 : 0);
-  }, 0);
-  const discretionarySpend = Math.max(0, metrics.monthExpenses - essentialsSpend - metrics.monthEMIs);
-  const pureEssentials = Math.max(0, essentialsSpend - metrics.monthEMIs);
+  // Use real user categories (including custom Essential categories) and NEVER double-subtract EMIs!
+  const catLookup = {};
+  (data?.categories || DEFAULT_CATEGORIES).forEach((c) => {
+    catLookup[c.name] = Boolean(c.essential);
+  });
+  let pureEssentials = 0;
+  let discretionarySpend = 0;
+  Object.entries(metrics.monthCategorySpend || {}).forEach(([cat, amt]) => {
+    const val = Number(amt) || 0;
+    if (cat === 'EMIs') return;
+    if (catLookup[cat]) pureEssentials += val;
+    else discretionarySpend += val;
+  });
 
   return (
     <div className="space-y-4">
@@ -3100,7 +3199,16 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
       </div>
 
       <div className="flex justify-end">
-        <button onClick={() => setFormOpen((v) => !v)} className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}>
+        <button
+          onClick={() => {
+            if (formOpen) {
+              setEditingId(null);
+              setForm({ name: '', type: 'Mutual Funds', investedAmount: '', currentValue: '', isPledged: false });
+            }
+            setFormOpen((v) => !v);
+          }}
+          className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}
+        >
           {formOpen ? 'Close' : '+ Add Holding'}
         </button>
       </div>
@@ -3117,7 +3225,7 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
             <input type="checkbox" checked={form.isPledged} onChange={(e) => setForm({ ...form, isPledged: e.target.checked })} className="accent-[#F2B134]" />
             Pledged as Collateral (excluded from emergency cash)
           </label>
-          <button type="submit" className={`sm:col-span-2 py-2.5 rounded-xl text-xs ${ui.cta}`}>Save Holding</button>
+          <button type="submit" className={`sm:col-span-2 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update Holding' : 'Save Holding'}</button>
         </form>
       )}
 
@@ -3406,7 +3514,7 @@ function SipStudioSubTab({ ui, hideBalances }) {
                 </td>
                 <td className="py-2 px-3">{formatINR(row.cumulativePrincipal, hideBalances)}</td>
                 <td className="py-2 px-3 text-right font-extrabold">{formatINR(row.estValue, hideBalances)}</td>
-                <td className="py-2 pl-3 text-right font-bold text-[#F2B134]">{formatINR(row.realValue, hideBalances)}</td>
+                <td className={`py-2 pl-3 text-right font-bold ${ui.amberText}`}>{formatINR(row.realValue, hideBalances)}</td>
               </tr>
             ))}
           </tbody>
@@ -3575,7 +3683,16 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
       {/* Financial Goals */}
       <div className="flex items-center justify-between">
         <h2 className="text-base font-extrabold flex items-center gap-2"><Target className="w-4 h-4 text-[#F2B134]" /> Financial Goals</h2>
-        <button onClick={() => setFormOpen((v) => !v)} className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}>
+        <button
+          onClick={() => {
+            if (formOpen) {
+              setEditingId(null);
+              setForm({ name: '', targetAmount: '', savedAmount: '0', targetDate: '', priority: 'High' });
+            }
+            setFormOpen((v) => !v);
+          }}
+          className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}
+        >
           {formOpen ? 'Close' : '+ Add Goal'}
         </button>
       </div>
@@ -3591,7 +3708,7 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
             <option>Medium</option>
             <option>Low</option>
           </select>
-          <button type="submit" className={`sm:col-span-2 lg:col-span-5 py-2.5 rounded-xl text-xs ${ui.cta}`}>Save Goal</button>
+          <button type="submit" className={`sm:col-span-2 lg:col-span-5 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update Goal' : 'Save Goal'}</button>
         </form>
       )}
 
@@ -3727,7 +3844,16 @@ function InsuranceSubTab({ ui, data, setData, hideBalances, showToast }) {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <h2 className="text-base font-extrabold flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-[#7EE2B8]" /> Insurance Policies</h2>
-        <button onClick={() => setFormOpen((v) => !v)} className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}>
+        <button
+          onClick={() => {
+            if (formOpen) {
+              setEditingId(null);
+              setForm({ type: 'Employer Health', insurer: '', coverage: '', premium: '', renewalDate: '', notes: '' });
+            }
+            setFormOpen((v) => !v);
+          }}
+          className={`px-4 py-2 rounded-full text-xs ${ui.cta}`}
+        >
           {formOpen ? 'Close' : '+ Add Policy'}
         </button>
       </div>
@@ -3742,7 +3868,7 @@ function InsuranceSubTab({ ui, data, setData, hideBalances, showToast }) {
           <input type="text" inputMode="numeric" placeholder="Annual Premium (₹)" value={form.premium} onChange={(e) => setForm({ ...form, premium: e.target.value.replace(/[^0-9.]/g, '') })} className={`px-3.5 py-2 rounded-xl text-xs tabular-nums ${ui.input}`} />
           <input type="date" value={form.renewalDate} onChange={(e) => setForm({ ...form, renewalDate: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`} />
           <input type="text" placeholder="Room rent / co-pay / dependents" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={`px-3.5 py-2 rounded-xl text-xs ${ui.input}`} />
-          <button type="submit" className={`sm:col-span-2 lg:col-span-3 py-2.5 rounded-xl text-xs ${ui.cta}`}>Save Policy</button>
+          <button type="submit" className={`sm:col-span-2 lg:col-span-3 py-2.5 rounded-xl text-xs ${ui.cta}`}>{editingId ? 'Update Policy' : 'Save Policy'}</button>
         </form>
       )}
 
@@ -3795,7 +3921,7 @@ function InsuranceSubTab({ ui, data, setData, hideBalances, showToast }) {
                 <span>Cover: <strong>{formatINR(p.coverage, hideBalances)}</strong></span>
                 <span>Premium: <strong>{formatINR(p.premium, hideBalances)}/yr</strong></span>
               </div>
-              {p.renewalDate && <p className="text-[11px] font-bold text-[#F2B134]">Renewal: {p.renewalDate}</p>}
+              {p.renewalDate && <p className={`text-[11px] font-bold ${ui.amberText}`}>Renewal: {p.renewalDate}</p>}
               {p.notes && <p className={`text-[11px] ${ui.muted}`}>{p.notes}</p>}
             </div>
           ))}
@@ -3882,21 +4008,24 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
     if (payload.type === 'add_transaction' && Number.isFinite(amt) && amt > 0) {
       const safeType = ['expense', 'income', 'investment'].includes(payload.txType) ? payload.txType : 'expense';
       const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.date || '') ? payload.date : getCurrentDateStr();
+      const newTx = {
+        id: `tx_${Date.now()}`,
+        type: safeType,
+        category: typeof payload.category === 'string' && payload.category.trim() ? payload.category.trim().slice(0, 40) : 'Miscellaneous',
+        amount: amt,
+        paymentMethod: PAYMENT_METHODS.includes(payload.paymentMethod) ? payload.paymentMethod : 'UPI',
+        date: safeDate,
+        note: typeof payload.note === 'string' ? payload.note.slice(0, 120) : 'Added via Minty AI',
+        isEssential: false
+      };
+      const delta = affectsBankBalance(newTx) ? (safeType === 'income' ? amt : -amt) : 0;
       setData((prev) => ({
         ...prev,
-        transactions: [
-          {
-            id: `tx_${Date.now()}`,
-            type: safeType,
-            category: typeof payload.category === 'string' && payload.category.trim() ? payload.category.trim().slice(0, 40) : 'Miscellaneous',
-            amount: amt,
-            paymentMethod: PAYMENT_METHODS.includes(payload.paymentMethod) ? payload.paymentMethod : 'UPI',
-            date: safeDate,
-            note: typeof payload.note === 'string' ? payload.note.slice(0, 120) : 'Added via Minty AI',
-            isEssential: false
-          },
-          ...prev.transactions
-        ]
+        profile: prev.profile.autoUpdateBankBalance && delta !== 0
+          ? { ...prev.profile, bankBalance: Math.round((Number(prev.profile.bankBalance || 0) + delta) * 100) / 100 }
+          : prev.profile,
+        transactions: [newTx, ...prev.transactions],
+        aiActionStatuses: { ...(prev.aiActionStatuses || {}), [key]: 'saved' }
       }));
       saved = true;
       showToast('Transaction saved');
@@ -3913,7 +4042,8 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
             targetDate: /^\d{4}-\d{2}-\d{2}$/.test(payload.targetDate || '') ? payload.targetDate : '',
             priority: ['High', 'Medium', 'Low'].includes(payload.priority) ? payload.priority : 'Medium'
           }
-        ]
+        ],
+        aiActionStatuses: { ...(prev.aiActionStatuses || {}), [key]: 'saved' }
       }));
       saved = true;
       showToast('Goal saved');
@@ -4039,8 +4169,8 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         <div className="flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-[#F2B134]" />
           <span className="text-sm font-extrabold">Minty AI</span>
-          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${offlineMode ? 'bg-[#F2B134]/20 text-[#F2B134]' : ui.surface}`}>
-            {offlineMode ? 'Offline' : 'Multi-turn'}
+          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${offlineMode ? ui.amberBadge : ui.surface}`}>
+            {offlineMode ? 'Offline' : 'Live AI'}
           </span>
         </div>
 
@@ -4050,13 +4180,13 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
             disabled={offlineMode}
             className={`px-2.5 py-1 rounded-full flex items-center gap-1 transition disabled:opacity-40 ${webSearch && !offlineMode ? ui.cta : ui.surface}`}
           >
-            <Globe className="w-3 h-3" /> Google Search
+            <Globe className="w-3 h-3" /> Web Search
           </button>
           <button
             onClick={() => setShareContext((v) => !v)}
-            className={`px-2.5 py-1 rounded-full transition ${shareContext ? 'bg-[#F2B134]/20 text-[#F2B134]' : ui.surface}`}
+            className={`px-2.5 py-1 rounded-full transition ${shareContext ? ui.amberBadge : ui.surface}`}
           >
-            {shareContext ? 'Context: ON' : 'Context: OFF'}
+            {shareContext ? 'Data: Shared' : 'Data: Hidden'}
           </button>
           <button onClick={() => setReviewOpen((v) => !v)} className={`px-2.5 py-1 rounded-full ${reviewOpen ? ui.cta : ui.surface}`}>
             What AI sees
@@ -4070,11 +4200,13 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
           {(data.chatHistory || []).length > 0 && (
             <button
               onClick={() => {
-                setData((prev) => ({ ...prev, chatHistory: [] }));
+                if (typeof window !== 'undefined' && !window.confirm('Clear your entire Minty AI chat history?')) return;
+                setData((prev) => ({ ...prev, chatHistory: [], aiActionStatuses: {} }));
                 showToast('Chat cleared');
               }}
-              className={`p-1.5 rounded-full ${ui.surface} ${ui.muted}`}
+              className={`p-2 rounded-full ${ui.surface} ${ui.muted}`}
               title="Clear chat"
+              aria-label="Clear chat history"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -4149,12 +4281,18 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
                         hideBalances={hideBalances}
                         msgIndex={idx}
                         onConfirmAction={handleConfirmAction}
-                        onDismissAction={(k) => setActionStatuses((s) => ({ ...s, [k]: 'dismissed' }))}
-                        actionStatuses={actionStatuses}
+                        onDismissAction={(k) => {
+                          setActionStatuses((s) => ({ ...s, [k]: 'dismissed' }));
+                          setData((prev) => ({
+                            ...prev,
+                            aiActionStatuses: { ...(prev.aiActionStatuses || {}), [k]: 'dismissed' }
+                          }));
+                        }}
+                        actionStatuses={{ ...actionStatuses, ...(data.aiActionStatuses || {}) }}
                       />
                       {msg.sources && msg.sources.length > 0 && (
                         <div className={`mt-2.5 pt-2 border-t flex flex-wrap gap-1.5 ${ui.border}`}>
-                          <span className="text-[10px] font-bold text-[#F2B134] flex items-center gap-1 mr-1">
+                          <span className={`text-[10px] font-bold flex items-center gap-1 mr-1 ${ui.amberText}`}>
                             <Globe className="w-3 h-3" /> Sources:
                           </span>
                           {msg.sources.map((s, si) => (
@@ -4351,6 +4489,9 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
       role="dialog"
       aria-modal="true"
       aria-label={editingTx ? 'Edit Entry' : 'Add Entry'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl animate-minty-sheet max-h-[92dvh] flex flex-col overflow-hidden ${ui.card}`}>
         {/* Sticky Header */}
@@ -4393,7 +4534,7 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
                 type="button"
                 onClick={() => setCalcOpen((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold transition ${
-                  calcOpen ? 'bg-[#F2B134]/20 text-[#F2B134]' : `${ui.muted} hover:opacity-80`
+                  calcOpen ? ui.amberBadge : `${ui.muted} hover:opacity-80`
                 }`}
                 title="Toggle built-in calculator"
               >
@@ -4405,11 +4546,11 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
               <input
                 type="text"
                 inputMode={calcOpen ? 'none' : 'decimal'}
-                readOnly={calcOpen}
                 value={expr}
                 onChange={(e) => setExpr(e.target.value.replace(/[^0-9.+\-×÷*/%−]/g, ''))}
                 onKeyDown={handleAmountKeyDown}
                 placeholder="0"
+                aria-label="Amount in INR"
                 className="w-full bg-transparent text-2xl font-extrabold tabular-nums focus:outline-none"
                 required
               />
@@ -4719,12 +4860,47 @@ function SettingsModal({
     }
   ];
 
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const [byokDraft, setByokDraft] = useState(() => getByokGeminiKey());
+  const [byokTesting, setByokTesting] = useState(false);
+  const csvImportRef = useRef(null);
+
+  const handleImportCsv = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const { added, skippedDuplicates } = parseCsvTransactions(String(ev.target.result || ''), data.transactions);
+      if (added.length === 0) {
+        showToast(skippedDuplicates > 0 ? `All ${skippedDuplicates} entries already imported` : 'No valid transactions found in CSV', 'error');
+        return;
+      }
+      setData((prev) => ({
+        ...prev,
+        transactions: [...added, ...prev.transactions]
+      }));
+      showToast(`Imported ${added.length} transactions${skippedDuplicates ? ` (${skippedDuplicates} dupes skipped)` : ''}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Profile and Settings"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 space-y-4 animate-minty-sheet minty-safe-bottom ${ui.card}`}>
         {/* Top Navigation Row */}
@@ -4732,30 +4908,19 @@ function SettingsModal({
           <button
             type="button"
             onClick={() => (section === 'menu' ? onClose() : setSection('menu'))}
-            className={`inline-flex items-center gap-2 text-sm font-extrabold hover:opacity-80 transition`}
+            className="inline-flex items-center gap-2 text-sm font-extrabold hover:opacity-80 transition py-1"
           >
-            <ChevronLeft className="w-5 h-5" />
+            {section !== 'menu' && <ChevronLeft className="w-5 h-5" />}
             <span>{sectionTitles[section] || 'Profile & Settings'}</span>
           </button>
-          {section === 'menu' ? (
-            <button
-              type="button"
-              onClick={() => setSection('general')}
-              className={`p-2 rounded-full ${ui.surface}`}
-              aria-label="Edit profile"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className={`p-2 rounded-full ${ui.surface}`}
-              aria-label="Close settings"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className={`p-2 rounded-full ${ui.surface}`}
+            aria-label="Close settings"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Main Profile & Settings Menu */}
@@ -4797,7 +4962,7 @@ function SettingsModal({
                       key={t.id}
                       type="button"
                       onClick={() => updateProfile({ theme: t.id })}
-                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition ${
                         active ? ui.cta : ui.muted
                       }`}
                     >
@@ -4905,22 +5070,56 @@ function SettingsModal({
               onPullNow={onPullNow}
               showToast={showToast}
             />
-            <div className={`p-4 rounded-2xl space-y-2 ${ui.surface}`}>
+            <div className={`p-4 rounded-2xl space-y-2.5 ${ui.surface}`}>
               <p className="text-xs font-extrabold">Own Gemini API Key (Optional)</p>
               <p className={`text-[11px] ${ui.muted}`}>
                 Stored only on this device (never synced). Lets you use live Minty AI even without signing in.
               </p>
+              <input
+                type="password"
+                value={byokDraft}
+                onChange={(e) => setByokDraft(e.target.value)}
+                placeholder="Paste Google AI Studio key..."
+                aria-label="Gemini API key"
+                className={`w-full px-3 py-2 rounded-xl text-xs ${ui.input}`}
+              />
               <div className="flex gap-2">
-                <input
-                  type="password"
-                  defaultValue={getByokGeminiKey()}
-                  placeholder="Paste Google AI Studio key..."
-                  onBlur={(e) => {
-                    setByokGeminiKey(e.target.value);
-                    showToast(e.target.value.trim() ? 'Gemini key saved on this device' : 'Gemini key cleared');
+                <button
+                  type="button"
+                  onClick={() => {
+                    setByokGeminiKey(byokDraft);
+                    showToast(byokDraft.trim() ? 'Gemini key saved on this device' : 'Gemini key cleared');
                   }}
-                  className={`flex-1 px-3 py-2 rounded-xl text-xs ${ui.input}`}
-                />
+                  className={`flex-1 py-2 rounded-xl text-xs ${ui.cta}`}
+                >
+                  Save Key
+                </button>
+                <button
+                  type="button"
+                  disabled={byokTesting || !byokDraft.trim()}
+                  onClick={async () => {
+                    setByokTesting(true);
+                    const res = await testByokGeminiKey(byokDraft);
+                    setByokTesting(false);
+                    showToast(res.message, res.ok ? 'success' : 'error');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold border disabled:opacity-50 ${ui.border}`}
+                >
+                  {byokTesting ? 'Testing...' : 'Test'}
+                </button>
+                {byokDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setByokDraft('');
+                      setByokGeminiKey('');
+                      showToast('Gemini key cleared');
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold ${ui.outflowBg}`}
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -4960,6 +5159,8 @@ function SettingsModal({
               <button onClick={() => fileRef.current?.click()} className={`py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 ${ui.surface}`}><Upload className="w-3.5 h-3.5" /> Restore JSON</button>
               <button onClick={() => exportCsv('month')} className={`py-3 rounded-2xl text-xs font-bold ${ui.surface}`}>Export CSV ({formatMonthLabel(selectedMonth, true)})</button>
               <button onClick={() => exportCsv('all')} className={`py-3 rounded-2xl text-xs font-bold ${ui.surface}`}>Export CSV (All)</button>
+              <button onClick={() => csvImportRef.current?.click()} className={`col-span-2 py-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 border ${ui.border} ${ui.surface}`}><Upload className="w-3.5 h-3.5" /> Import Bank Statement (CSV)</button>
+              <input ref={csvImportRef} type="file" accept=".csv,text/csv" onChange={handleImportCsv} className="hidden" />
               <input ref={fileRef} type="file" accept=".json" onChange={restoreJson} className="hidden" />
             </div>
 

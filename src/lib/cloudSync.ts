@@ -91,6 +91,7 @@ export async function pushCloudState(
   state: Record<string, any>
 ): Promise<{ updatedAt: string | null; error?: string }> {
   if (!supabase) return { updatedAt: null, error: 'Cloud sync is not configured in this build.' };
+  if (state?.isDemo) return { updatedAt: null, error: 'Demo mode data is never synced to the cloud.' };
 
   const sanitized = stripLocalOnlyFields(state);
   const { data, error } = await supabase

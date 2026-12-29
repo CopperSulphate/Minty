@@ -66,11 +66,15 @@ export function buildDemoState(currentYYYYMM: string) {
     tx('d_tx_33', `${m4}-06`, 'expense', 'EMIs', 9200, 'Auto-Debit', 'Bike Loan EMI', true),
     tx('d_tx_34', `${m4}-07`, 'investment', 'Investments', 15000, 'Auto-Debit', 'SIPs'),
     tx('d_tx_35', `${m4}-14`, 'expense', 'Groceries', 6100, 'UPI', 'Groceries', true),
+    tx('d_tx_35b', `${m4}-18`, 'expense', 'Utilities', 2500, 'UPI', 'Bills & Wi-Fi', true),
+    tx('d_tx_35c', `${m4}-22`, 'expense', 'Dining', 3100, 'Credit Card', 'Weekend Dining', false),
     tx('d_tx_36', `${m5}-01`, 'income', 'Income', 80000, 'Net Banking', 'Monthly Salary'),
     tx('d_tx_37', `${m5}-02`, 'expense', 'Rent', 18000, 'Auto-Debit', 'Flat Rent', true),
     tx('d_tx_38', `${m5}-05`, 'expense', 'EMIs', 9200, 'Auto-Debit', 'Bike Loan EMI', true),
     tx('d_tx_39', `${m5}-07`, 'investment', 'Investments', 12000, 'Auto-Debit', 'SIPs'),
-    tx('d_tx_40', `${m5}-11`, 'expense', 'Groceries', 5700, 'UPI', 'Groceries', true)
+    tx('d_tx_40', `${m5}-11`, 'expense', 'Groceries', 5700, 'UPI', 'Groceries', true),
+    tx('d_tx_40b', `${m5}-15`, 'expense', 'Utilities', 2400, 'UPI', 'Bills & Wi-Fi', true),
+    tx('d_tx_40c', `${m5}-21`, 'expense', 'Transport', 2100, 'UPI', 'Fuel & Metro', true)
   ];
 
   const investments = [
