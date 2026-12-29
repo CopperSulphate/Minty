@@ -3,6 +3,7 @@ import { supabase } from './lib/supabase';
 import {
   getSyncMeta,
   setSyncMeta,
+  stripLocalOnlyFields,
   mergeCloudWithLocalLock,
   pullCloudState,
   pushCloudState,
@@ -15,6 +16,13 @@ import {
   initNativeShell
 } from './lib/platform';
 import { CloudSyncCard } from './components/CloudSyncCard';
+import {
+  InteractiveDonut,
+  CashFlowWaterfall,
+  SipAreaChart,
+  EmiAmortizationChart,
+  EmergencyRunwayGauge
+} from './components/MintyCharts';
 
 // ============================================================================
 // INLINE SVG ICONS (REACT 18 NATIVE — ZERO EXTERNAL ICON VERSION MISMATCH)
@@ -712,6 +720,8 @@ function getTheme(isDark) {
     muted: isDark ? 'text-[#8FB0A2]' : 'text-[#4B675C]',
     border: isDark ? 'border-[#1E493A]' : 'border-[#D7E2D4]',
     accentText: isDark ? 'text-[#7EE2B8]' : 'text-[#0F3D2E]',
+    amberText: isDark ? 'text-[#F2B134]' : 'text-[#9A6A08]',
+    amberBadge: isDark ? 'bg-[#F2B134]/15 text-[#F2B134]' : 'bg-[#F2B134]/18 text-[#8A5A00]',
     outflowText: isDark ? 'text-[#E37B75]' : 'text-[#B94A48]',
     outflowBg: isDark ? 'bg-[#E37B75]/15 text-[#E37B75]' : 'bg-[#B94A48]/10 text-[#B94A48]',
     cta: isDark
@@ -747,10 +757,18 @@ function renderInline(text, ui) {
 function MiniAiChart({ chart, ui, hideBalances }) {
   if (!chart || !Array.isArray(chart.items) || chart.items.length === 0) return null;
   const maxVal = Math.max(1, ...chart.items.map((it) => Math.abs(Number(it.value) || 0)));
+  const unit = chart.unit || 'inr';
+  const formatVal = (val) => {
+    const n = Number(val) || 0;
+    if (unit === 'pct') return `${n.toFixed(1)}%`;
+    if (unit === 'months') return `${n.toFixed(1)} mo`;
+    if (unit === 'num') return n.toLocaleString('en-IN');
+    return formatINR(n, hideBalances);
+  };
   const colorMap = {
-    mint: '#7EE2B8',
-    marigold: '#F2B134',
-    forest: ui.isDark ? '#8FB0A2' : '#0F3D2E',
+    mint: ui.isDark ? '#7EE2B8' : '#0F3D2E',
+    marigold: ui.isDark ? '#F2B134' : '#C98A0E',
+    forest: ui.isDark ? '#8FB0A2' : '#1F7A6E',
     coral: ui.isDark ? '#E37B75' : '#B94A48'
   };
   return (
@@ -758,14 +776,15 @@ function MiniAiChart({ chart, ui, hideBalances }) {
       {chart.title && <p className="text-xs font-bold mb-2">{chart.title}</p>}
       <div className="space-y-2">
         {chart.items.map((item, idx) => {
-          const v = Math.abs(Number(item.value) || 0);
-          const pct = Math.max(3, (v / maxVal) * 100);
-          const fill = colorMap[item.color] || '#7EE2B8';
+          const raw = Number(item.value) || 0;
+          const v = Math.abs(raw);
+          const pct = v === 0 ? 0 : Math.max(1.5, (v / maxVal) * 100);
+          const fill = raw < 0 ? colorMap.coral : colorMap[item.color] || colorMap.mint;
           return (
             <div key={idx}>
               <div className="flex justify-between text-[11px] mb-1 tabular-nums">
                 <span className={ui.muted}>{item.label}</span>
-                <span className="font-bold">{formatINR(item.value, hideBalances)}</span>
+                <span className="font-bold">{formatVal(raw)}</span>
               </div>
               <div className={`h-2 rounded-full overflow-hidden ${ui.surface}`}>
                 <div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, backgroundColor: fill }} />
@@ -812,13 +831,13 @@ function AiMessageBody({ content, ui, hideBalances, msgIndex, onConfirmAction, o
           const status = actionStatuses[seg.key];
           return (
             <div key={i} className={`my-2.5 p-3.5 rounded-2xl border border-[#F2B134]/60 ${ui.isDark ? 'bg-[#0E2B21]' : 'bg-[#FFFDF5]'}`}>
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F2B134] mb-1">
+              <div className={`flex items-center gap-1.5 text-[11px] font-bold mb-1 ${ui.amberText}`}>
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Proposed Action — Confirmation Required</span>
               </div>
               <p className="text-xs font-semibold mb-2.5">{seg.data?.summary || seg.data?.type}</p>
               {status === 'saved' ? (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#7EE2B8]">
+                <span className={`inline-flex items-center gap-1 text-xs font-bold ${ui.accentText}`}>
                   <CheckCircle2 className="w-3.5 h-3.5" /> Saved to Minty
                 </span>
               ) : status === 'dismissed' ? (
@@ -972,21 +991,18 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState(() => getSyncMeta().lastSyncedAt);
   const skipNextPushRef = useRef(false);
+  const pauseSyncRef = useRef(false);
   const dataRef = useRef(data);
+  const toastTimerRef = useRef(null);
+  const backHandlerRef = useRef(() => false);
+  const initialPullDoneRef = useRef(false);
 
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
 
-  // Native Android status bar sync with theme
   useEffect(() => {
-    updateNativeStatusBar(isDark);
-  }, [isDark]);
-
-  // Native Android hardware back button handling
-  useEffect(() => {
-    let cleanup = () => {};
-    initNativeShell(() => {
+    backHandlerRef.current = () => {
       if (addOpen) {
         setAddOpen(false);
         setEditingTx(null);
@@ -1001,15 +1017,30 @@ export default function App() {
         return true;
       }
       return false;
-    }).then((fn) => {
-      cleanup = fn;
-    });
-    return () => cleanup();
+    };
   }, [addOpen, settingsOpen, activeTab]);
 
+  // Native Android status bar sync with theme
+  useEffect(() => {
+    updateNativeStatusBar(isDark);
+  }, [isDark]);
+
+  // Register Android hardware back button listener once on mount
+  useEffect(() => {
+    let cleanup = () => {};
+    initNativeShell(() => backHandlerRef.current()).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const showToast = useCallback((msg, type = 'success') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = setTimeout(() => setToast(null), type === 'error' ? 4500 : 2800);
   }, []);
 
   const updateProfile = useCallback((patch) => {
@@ -1025,20 +1056,30 @@ export default function App() {
       if (!silent) showToast(res.error, 'error');
       return;
     }
+    const meta = getSyncMeta();
+    const cloudNewer =
+      res.updatedAt &&
+      (!meta.lastSyncedAt || new Date(res.updatedAt).getTime() > new Date(meta.lastSyncedAt).getTime());
+
     if (res.data && res.data.profile) {
+      // Protect offline local edits from silent overwrite
+      if (silent && meta.dirty && cloudNewer) {
+        setSyncStatus('conflict');
+        showToast('Both devices changed — open Settings → Sync to choose.', 'error');
+        return;
+      }
       skipNextPushRef.current = true;
       setData((prev) => mergeCloudWithLocalLock(res.data, prev, getEmptyState()));
-      setSyncMeta({ lastSyncedAt: res.updatedAt });
+      setSyncMeta({ lastSyncedAt: res.updatedAt, dirty: false });
       setLastSyncedAt(res.updatedAt);
       setSyncStatus('synced');
-      if (!silent) showToast('Cloud backup restored');
+      if (!silent) showToast('Restored from cloud');
     } else {
-      // No cloud row yet — push local data up to initialize
       const pushed = await pushCloudState(userId, dataRef.current);
       if (pushed.error) {
         setSyncStatus('error');
       } else {
-        setSyncMeta({ lastSyncedAt: pushed.updatedAt });
+        setSyncMeta({ lastSyncedAt: pushed.updatedAt, dirty: false });
         setLastSyncedAt(pushed.updatedAt);
         setSyncStatus('synced');
         if (!silent) showToast('Initial cloud backup created');
@@ -1055,45 +1096,44 @@ export default function App() {
       if (!silent) showToast(res.error, 'error');
       return;
     }
-    setSyncMeta({ lastSyncedAt: res.updatedAt });
+    setSyncMeta({ lastSyncedAt: res.updatedAt, dirty: false });
     setLastSyncedAt(res.updatedAt);
     setSyncStatus('synced');
-    if (!silent) showToast('Backed up to Supabase');
+    if (!silent) showToast('Backed up to cloud');
   }, [showToast]);
 
-  // Listen for Supabase Auth session changes
+  // Listen for Supabase Auth session changes (avoid duplicate initial pulls)
   useEffect(() => {
     if (!supabase) return;
-    let active = true;
-    supabase.auth.getSession().then(({ data: sessionData }) => {
-      if (!active) return;
-      const u = sessionData?.session?.user ?? null;
-      setAuthUser(u);
-      if (u) pullFromCloud(u.id, true);
-    });
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       const u = session?.user ?? null;
       setAuthUser(u);
-      if (event === 'SIGNED_IN' && u) {
+      if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && u && !initialPullDoneRef.current) {
+        initialPullDoneRef.current = true;
         pullFromCloud(u.id, true);
       }
       if (event === 'SIGNED_OUT') {
+        initialPullDoneRef.current = false;
         setSyncStatus('idle');
       }
     });
     return () => {
-      active = false;
       sub.subscription.unsubscribe();
     };
   }, [pullFromCloud]);
 
   // Debounced offline-first auto-push when signed in
   useEffect(() => {
-    if (!authUser || !supabase) return;
     if (skipNextPushRef.current) {
       skipNextPushRef.current = false;
       return;
     }
+    if (pauseSyncRef.current) {
+      pauseSyncRef.current = false;
+      return;
+    }
+    setSyncMeta({ dirty: true, localUpdatedAt: new Date().toISOString() });
+    if (!authUser || !supabase) return;
     const timer = setTimeout(() => {
       pushToCloud(authUser.id, data, true);
     }, 1800);
@@ -1449,7 +1489,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main key={`${activeTab}-${selectedMonth}`} className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 animate-minty-fade">
+      <main key={activeTab} className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 animate-minty-fade">
         {/* Desktop Month Switcher Bar (for monthly tabs) */}
         {(activeTab === 'home' || activeTab === 'transactions') && (
           <div className="hidden md:flex items-center justify-end mb-3">
@@ -1623,6 +1663,11 @@ export default function App() {
           setData={setData}
           selectedMonth={selectedMonth}
           updateProfile={updateProfile}
+          onResetLocal={() => {
+            pauseSyncRef.current = true;
+            setSyncMeta({ dirty: false });
+            setData(getEmptyState());
+          }}
           authUser={authUser}
           syncStatus={syncStatus}
           lastSyncedAt={lastSyncedAt}
@@ -1640,6 +1685,8 @@ export default function App() {
       {/* Toast */}
       {toast && (
         <div
+          role="status"
+          aria-live="polite"
           className={`fixed minty-toast-safe right-4 z-50 px-4 py-2.5 rounded-2xl text-xs font-bold shadow-lg flex items-center gap-2 animate-minty-fade ${
             toast.type === 'error' ? 'bg-[#B94A48] text-white' : 'bg-[#0F3D2E] text-[#7EE2B8] border border-[#7EE2B8]/30'
           }`}
@@ -1948,7 +1995,7 @@ function AppLockScreen({ ui, pinHash, onUnlock }) {
           onClick={tryBiometric}
           className={`mt-3 w-full py-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 ${ui.surface}`}
         >
-          <Fingerprint className="w-4 h-4 text-[#7EE2B8]" /> Try Biometric Unlock
+          <Fingerprint className={`w-4 h-4 ${ui.accentText}`} /> Unlock with Biometrics
         </button>
       </div>
     </div>
@@ -2032,18 +2079,18 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
     metrics.takeHomeRef <= 0
       ? { label: 'No income', bar: 'bg-[#7EE2B8]', badge: ui.surface }
       : metrics.savingsRate >= 20
-      ? { label: 'Healthy', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      ? { label: 'Healthy', bar: 'bg-[#7EE2B8]', badge: ui.isDark ? 'bg-[#7EE2B8]/15 text-[#7EE2B8]' : 'bg-[#0F3D2E]/10 text-[#0F3D2E]' }
       : metrics.savingsRate >= 10
-      ? { label: 'Building', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      ? { label: 'Building', bar: 'bg-[#F2B134]', badge: ui.amberBadge }
       : { label: 'Low', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
 
   const emiStatus =
     metrics.takeHomeRef <= 0
       ? { label: 'No income', bar: 'bg-[#F2B134]', badge: ui.surface }
       : metrics.emiSharePct <= 25
-      ? { label: 'Light', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      ? { label: 'Light', bar: 'bg-[#7EE2B8]', badge: ui.isDark ? 'bg-[#7EE2B8]/15 text-[#7EE2B8]' : 'bg-[#0F3D2E]/10 text-[#0F3D2E]' }
       : metrics.emiSharePct <= 40
-      ? { label: 'Watch', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      ? { label: 'Watch', bar: 'bg-[#F2B134]', badge: ui.amberBadge }
       : { label: 'Heavy', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
 
   const efPct = metrics.efTargetMonths > 0 ? Math.min(100, (metrics.efMonthsCovered / metrics.efTargetMonths) * 100) : 0;
@@ -2051,9 +2098,9 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
     metrics.monthlyEssentialAvg <= 0
       ? { label: 'Set baseline', bar: 'bg-[#7EE2B8]', badge: ui.surface }
       : efPct >= 100
-      ? { label: 'Funded', bar: 'bg-[#7EE2B8]', badge: 'bg-[#7EE2B8]/15 text-[#0F3D2E]' }
+      ? { label: 'Funded', bar: 'bg-[#7EE2B8]', badge: ui.isDark ? 'bg-[#7EE2B8]/15 text-[#7EE2B8]' : 'bg-[#0F3D2E]/10 text-[#0F3D2E]' }
       : efPct >= 50
-      ? { label: 'Halfway', bar: 'bg-[#F2B134]', badge: 'bg-[#F2B134]/15 text-[#F2B134]' }
+      ? { label: 'Halfway', bar: 'bg-[#F2B134]', badge: ui.amberBadge }
       : { label: 'Priority', bar: 'bg-[#E37B75]', badge: ui.outflowBg };
 
   const isCompletelyEmpty =
@@ -2266,7 +2313,7 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
         <div className={`rounded-3xl p-5 ${ui.card}`}>
           <div className="flex items-center justify-between gap-2">
             <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>Savings Rate</p>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : savingsStatus.badge}`}>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${savingsStatus.badge}`}>
               {savingsStatus.label}
             </span>
           </div>
@@ -2288,7 +2335,7 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
         <div className={`rounded-3xl p-5 ${ui.card}`}>
           <div className="flex items-center justify-between gap-2">
             <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>EMI Share</p>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : emiStatus.badge}`}>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${emiStatus.badge}`}>
               {emiStatus.label}
             </span>
           </div>
@@ -2300,7 +2347,7 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
               className={`h-full rounded-full transition-all duration-700 ease-out ${emiStatus.bar}`}
               style={{ width: `${Math.max(0, Math.min(100, metrics.emiSharePct))}%` }}
             />
-            <span title="35% comfort cap" className={`absolute top-0 bottom-0 left-[35%] w-0.5 ${ui.isDark ? 'bg-white/40' : 'bg-[#0F3D2E]/30'}`} />
+            <span title="40% threshold" className={`absolute top-0 bottom-0 left-[40%] w-0.5 ${ui.isDark ? 'bg-white/40' : 'bg-[#0F3D2E]/30'}`} />
           </div>
           <p className={`text-[11px] mt-2 ${ui.muted}`}>
             {formatINR(metrics.monthlyEmiCommitment, hideBalances)} / mo · {metrics.activeEmis.length} active
@@ -2313,7 +2360,7 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
         >
           <div className="flex items-center justify-between gap-2">
             <p className={`text-[11px] font-bold uppercase tracking-wider ${ui.muted}`}>Emergency Fund</p>
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ui.isDark ? 'bg-white/[0.07] text-[#F2F7F4]' : efStatus.badge}`}>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${efStatus.badge}`}>
               {efStatus.label}
             </span>
           </div>
@@ -2329,6 +2376,21 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
           <p className={`text-[11px] mt-2 ${ui.muted}`}>{metrics.efBasisLabel}</p>
         </button>
       </div>
+
+      {/* Category Spending Donut (new visual using metrics.monthCategorySpend) */}
+      <InteractiveDonut
+        ui={ui}
+        title={`Spending by Category · ${formatMonthLabel(selectedMonth, true)}`}
+        subtitle="Breakdown of expenses recorded this month"
+        centerLabel="Total Spend"
+        hideBalances={hideBalances}
+        emptyText="Log expenses this month to see where your money goes."
+        slices={Object.entries(metrics.monthCategorySpend || {}).map(([label, value]) => ({
+          label,
+          value: Number(value) || 0,
+          tag: (data.categories || DEFAULT_CATEGORIES).find((c) => c.name === label)?.essential ? 'Essential' : undefined
+        }))}
+      />
 
       {/* Quick-Start Empty State Launchpad */}
       {isCompletelyEmpty && (
@@ -2544,17 +2606,8 @@ function BudgetsSubTab({ ui, data, setData, metrics, selectedMonth, hideBalances
     <div className="space-y-4">
       <div className={`rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 ${ui.card}`}>
         <p className={`text-xs ${ui.muted}`}>
-          Actuals shown strictly for <strong className={ui.accentText}>{formatMonthLabel(selectedMonth)}</strong>
+          Showing spending for <strong className={ui.accentText}>{formatMonthLabel(selectedMonth)}</strong>
         </p>
-        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-          <input
-            type="checkbox"
-            checked={Boolean(data.budgetRollover)}
-            onChange={(e) => setData((prev) => ({ ...prev, budgetRollover: e.target.checked }))}
-            className="accent-[#7EE2B8]"
-          />
-          Rollover unused note
-        </label>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 tabular-nums">
@@ -2722,34 +2775,50 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
                 </div>
 
                 {prepay ? (
-                  <div className={`p-3.5 rounded-2xl space-y-2 ${ui.surface}`}>
-                    <div className="flex justify-between text-[11px]">
-                      <span className={ui.muted}>Principal / Interest split (mo 1)</span>
-                      <span className="font-bold">
-                        {formatINR(prepay.firstMonthPrincipal, hideBalances)} / {formatINR(prepay.firstMonthInterest, hideBalances)}
-                      </span>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px] mb-1">
-                        <span>Extra Prepay / mo</span>
-                        <span className="font-bold text-[#F2B134]">{formatINR(extra, hideBalances)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max={Math.max(1000, e.monthlyEmi * 2)}
-                        step="500"
-                        value={extra}
-                        onChange={(ev) => setPrepayMap((m) => ({ ...m, [e.id]: Number(ev.target.value) }))}
-                        className="w-full minty-slider-marigold"
-                      />
-                    </div>
-                    {extra > 0 && (
-                      <p className="text-[11px] font-bold text-[#7EE2B8]">
-                        Saves {formatINR(prepay.interestSaved, hideBalances)} interest & {prepay.monthsSaved} month{prepay.monthsSaved === 1 ? '' : 's'}!
+                  prepay.infeasible ? (
+                    <div className={`p-3.5 rounded-2xl ${ui.outflowBg}`}>
+                      <p className="text-[11px] font-bold">
+                        Monthly EMI does not cover first-month interest ({formatINR(prepay.firstMonthInterest, hideBalances)}). Double-check principal or rate.
                       </p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className={`p-3.5 rounded-2xl space-y-2 ${ui.surface}`}>
+                      <div className="flex justify-between text-[11px]">
+                        <span className={ui.muted}>Principal / Interest split (mo 1)</span>
+                        <span className="font-bold">
+                          {formatINR(prepay.firstMonthPrincipal, hideBalances)} / {formatINR(prepay.firstMonthInterest, hideBalances)}
+                        </span>
+                      </div>
+                      <EmiAmortizationChart
+                        ui={ui}
+                        principal={e.principal}
+                        annualRate={e.annualRate}
+                        monthlyEmi={e.monthlyEmi}
+                        extraMonthly={extra}
+                        hideBalances={hideBalances}
+                      />
+                      <div>
+                        <div className="flex justify-between text-[11px] mb-1">
+                          <span>Extra Prepay / mo</span>
+                          <span className={`font-bold ${ui.amberText}`}>{formatINR(extra, hideBalances)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max={Math.max(1000, e.monthlyEmi * 2)}
+                          step="500"
+                          value={extra}
+                          onChange={(ev) => setPrepayMap((m) => ({ ...m, [e.id]: Number(ev.target.value) }))}
+                          className="w-full minty-slider-marigold"
+                        />
+                      </div>
+                      {extra > 0 && (
+                        <p className={`text-[11px] font-bold ${ui.accentText}`}>
+                          Saves {formatINR(prepay.interestSaved, hideBalances)} interest &amp; {prepay.monthsSaved} month{prepay.monthsSaved === 1 ? '' : 's'}!
+                        </p>
+                      )}
+                    </div>
+                  )
                 ) : (
                   <p className={`text-[11px] italic ${ui.muted}`}>Enter principal & rate to view split & prepayment savings.</p>
                 )}
@@ -2764,41 +2833,61 @@ function EmisSubTab({ ui, data, setData, hideBalances, showToast }) {
 
 function CashFlowSubTab({ ui, metrics, hideBalances, onAdd }) {
   const anyLogs = metrics.cashFlow6M.some((m) => m.hasLogs);
-  const maxVal = Math.max(1, ...metrics.cashFlow6M.flatMap((m) => [m.income, m.expenses]));
+  const maxVal = Math.max(1, ...metrics.cashFlow6M.flatMap((m) => [m.income, m.expenses + m.investments]));
 
   if (!anyLogs) {
     return (
       <div className={`rounded-3xl p-10 text-center ${ui.card}`}>
         <p className="text-sm font-bold">No transactions across the last 6 months</p>
-        <p className={`text-xs mt-1 ${ui.muted}`}>Real cash flow bars appear automatically as you log entries — zero fake historical data.</p>
+        <p className={`text-xs mt-1 ${ui.muted}`}>Your cash flow chart appears automatically as you log entries.</p>
         <button onClick={onAdd} className={`mt-4 px-5 py-2 rounded-full text-xs ${ui.cta}`}>+ Log First Entry</button>
       </div>
     );
   }
 
+  const essentialsSpend = Object.entries(metrics.monthCategorySpend || {}).reduce((sum, [cat, amt]) => {
+    const isEss = ['Rent', 'Groceries', 'Utilities', 'Transport', 'Health', 'EMIs', 'Insurance', 'Family Support'].includes(cat);
+    return sum + (isEss ? Number(amt) || 0 : 0);
+  }, 0);
+  const discretionarySpend = Math.max(0, metrics.monthExpenses - essentialsSpend - metrics.monthEMIs);
+  const pureEssentials = Math.max(0, essentialsSpend - metrics.monthEMIs);
+
   return (
-    <div className={`rounded-3xl p-6 ${ui.card}`}>
-      <h2 className="text-base font-extrabold mb-1">Trailing 6-Month Cash Flow</h2>
-      <p className={`text-xs mb-6 ${ui.muted}`}>100% derived from your logged transactions</p>
-      <div className="grid grid-cols-6 gap-2 sm:gap-4 items-end h-52 tabular-nums">
-        {metrics.cashFlow6M.map((m) => {
-          const incH = m.income > 0 ? Math.max(6, (m.income / maxVal) * 100) : 0;
-          const expH = m.expenses > 0 ? Math.max(6, (m.expenses / maxVal) * 100) : 0;
-          return (
-            <div key={m.ym} className="flex flex-col items-center h-full justify-end group" title={m.hasLogs ? `${m.label}: In ${formatINR(m.income, hideBalances)} / Out ${formatINR(m.expenses, hideBalances)}` : `${m.label}: No logs`}>
-              <div className="w-full flex items-end justify-center gap-1 flex-1">
-                <div className="w-1/2 max-w-[20px] rounded-t-lg bg-[#7EE2B8] transition-all duration-700" style={{ height: `${incH}%` }} />
-                <div className={`w-1/2 max-w-[20px] rounded-t-lg transition-all duration-700 ${ui.isDark ? 'bg-[#E37B75]' : 'bg-[#B94A48]'}`} style={{ height: `${expH}%` }} />
+    <div className="space-y-4">
+      <CashFlowWaterfall
+        ui={ui}
+        income={metrics.monthIncome}
+        essentials={pureEssentials}
+        discretionary={discretionarySpend}
+        emis={metrics.monthEMIs}
+        investments={metrics.monthInvestments}
+        hideBalances={hideBalances}
+      />
+
+      <div className={`rounded-3xl p-6 ${ui.card}`}>
+        <h2 className="text-base font-extrabold mb-1">Trailing 6-Month Cash Flow</h2>
+        <p className={`text-xs mb-6 ${ui.muted}`}>Income vs total outflow (expenses + investments)</p>
+        <div className="grid grid-cols-6 gap-2 sm:gap-4 items-end h-52 tabular-nums">
+          {metrics.cashFlow6M.map((m) => {
+            const totalOut = m.expenses + m.investments;
+            const incH = m.income > 0 ? Math.max(2, (m.income / maxVal) * 100) : 0;
+            const outH = totalOut > 0 ? Math.max(2, (totalOut / maxVal) * 100) : 0;
+            return (
+              <div key={m.ym} className="flex flex-col items-center h-full justify-end">
+                <div className="w-full flex items-end justify-center gap-1 flex-1">
+                  <div className="w-1/2 max-w-[20px] rounded-t-lg bg-[#7EE2B8] transition-all duration-700" style={{ height: `${incH}%` }} />
+                  <div className="w-1/2 max-w-[20px] rounded-t-lg bg-[#F2B134] transition-all duration-700" style={{ height: `${outH}%` }} />
+                </div>
+                <span className={`text-[11px] font-bold mt-2 ${ui.muted}`}>{m.label}</span>
+                <span className={`text-[9px] hidden sm:block ${ui.muted}`}>{m.hasLogs ? formatShortINR(m.income - totalOut, hideBalances) : '—'}</span>
               </div>
-              <span className={`text-[11px] font-bold mt-2 ${ui.muted}`}>{m.label}</span>
-              <span className={`text-[9px] hidden sm:block ${ui.muted}`}>{m.hasLogs ? formatShortINR(m.income - m.expenses, hideBalances) : 'No logs'}</span>
-            </div>
-          );
-        })}
-      </div>
-      <div className="flex justify-center gap-5 mt-5 text-xs font-semibold">
-        <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-[#7EE2B8]" /> Income</span>
-        <span className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-sm ${ui.isDark ? 'bg-[#E37B75]' : 'bg-[#B94A48]'}`} /> Expenses</span>
+            );
+          })}
+        </div>
+        <div className="flex justify-center gap-5 mt-5 text-xs font-semibold">
+          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-[#7EE2B8]" /> Income</span>
+          <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm bg-[#F2B134]" /> Outflow + Invest</span>
+        </div>
       </div>
     </div>
   );
@@ -2907,39 +2996,54 @@ function PortfolioSubTab({ ui, data, setData, metrics, hideBalances, showToast }
           <p className={`text-xs mt-1 ${ui.muted}`}>Track Mutual Funds, Stocks, ETFs, FD, PPF, EPF, Gold, and Cash separately.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 tabular-nums">
-          {data.investments.map((inv) => {
-            const pnl = Number(inv.currentValue) - Number(inv.investedAmount);
-            return (
-              <div key={inv.id} className={`rounded-3xl p-5 flex items-center justify-between gap-3 ${ui.card}`}>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>{inv.type}</span>
-                    {inv.isPledged && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F2B134]/15 text-[#F2B134] flex items-center gap-1">
-                        <Lock className="w-2.5 h-2.5" /> Pledged
-                      </span>
-                    )}
+        <div className="space-y-4">
+          <InteractiveDonut
+            ui={ui}
+            title="Asset Allocation"
+            subtitle="Distribution of your current portfolio value"
+            centerLabel="Portfolio"
+            hideBalances={hideBalances}
+            slices={Object.entries(
+              data.investments.reduce((acc, inv) => {
+                acc[inv.type] = (acc[inv.type] || 0) + (Number(inv.currentValue) || 0);
+                return acc;
+              }, {})
+            ).map(([label, value]) => ({ label, value: Number(value) || 0 }))}
+          />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 tabular-nums">
+            {data.investments.map((inv) => {
+              const pnl = Number(inv.currentValue) - Number(inv.investedAmount);
+              return (
+                <div key={inv.id} className={`rounded-3xl p-5 flex items-center justify-between gap-3 ${ui.card}`}>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>{inv.type}</span>
+                      {inv.isPledged && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${ui.amberBadge}`}>
+                          <Lock className="w-2.5 h-2.5" /> Pledged
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-extrabold mt-1 truncate">{inv.name}</p>
+                    <p className={`text-[11px] ${ui.muted}`}>Invested: {formatINR(inv.investedAmount, hideBalances)}</p>
                   </div>
-                  <p className="text-sm font-extrabold mt-1 truncate">{inv.name}</p>
-                  <p className={`text-[11px] ${ui.muted}`}>Invested: {formatINR(inv.investedAmount, hideBalances)}</p>
+                  <div className="text-right shrink-0">
+                    <p className="text-base font-extrabold">{formatINR(inv.currentValue, hideBalances)}</p>
+                    <p className={`text-[11px] font-bold ${pnl >= 0 ? ui.accentText : ui.outflowText}`}>{pnl >= 0 ? '+' : ''}{formatINR(pnl, hideBalances)}</p>
+                    <button
+                      onClick={() => {
+                        setData((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== inv.id) }));
+                        showToast('Holding removed');
+                      }}
+                      className={`text-[11px] font-semibold mt-1 px-2 py-1 rounded-lg ${ui.muted} hover:text-[#B94A48]`}
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
-                <div className="text-right shrink-0">
-                  <p className="text-base font-extrabold">{formatINR(inv.currentValue, hideBalances)}</p>
-                  <p className={`text-[11px] font-bold ${pnl >= 0 ? ui.accentText : ui.outflowText}`}>{pnl >= 0 ? '+' : ''}{formatINR(pnl, hideBalances)}</p>
-                  <button
-                    onClick={() => {
-                      setData((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== inv.id) }));
-                      showToast('Holding removed');
-                    }}
-                    className={`text-[10px] font-semibold mt-0.5 ${ui.muted} hover:text-[#B94A48]`}
-                  >
-                    Delete
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -3113,34 +3217,14 @@ function SipStudioSubTab({ ui, hideBalances }) {
             <p className="text-lg font-extrabold mt-0.5">{formatINR(sim.projectedCorpus, hideBalances)}</p>
           </div>
           <div className={`p-4 rounded-2xl border border-[#F2B134]/40 ${ui.surface}`}>
-            <p className="text-[11px] text-[#F2B134] font-bold">Today’s Money</p>
+            <p className={`text-[11px] font-bold ${ui.amberText}`}>Today’s Money</p>
             <p className="text-lg font-extrabold mt-0.5">{formatINR(sim.realCorpus, hideBalances)}</p>
           </div>
         </div>
 
-        {/* Growing Sprig SVG Chart */}
-        <div className={`rounded-2xl p-3 ${ui.surface}`}>
-          <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-40">
-            <polyline fill="none" stroke={ui.isDark ? '#1E493A' : '#CBD5E1'} strokeWidth="2" strokeDasharray="5 5" points={toPoints('flatValue')} />
-            <polyline fill="none" stroke="#8FB0A2" strokeWidth="2.5" points={toPoints('cumulativePrincipal')} />
-            <polyline
-              key={`${previewSip}-${previewStepUp}-${previewYears}-${previewReturn}`}
-              className="vein-path"
-              fill="none"
-              stroke="#7EE2B8"
-              strokeWidth="4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={toPoints('estValue')}
-            />
-            <circle cx={tipX} cy={tipY} r="7" fill="#F2B134" className="pulse-ring" />
-            <circle cx={tipX} cy={tipY} r="5" fill="#F2B134" />
-          </svg>
-          <div className="flex flex-wrap justify-between gap-2 text-[11px] px-2 mt-1">
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-1 rounded bg-[#7EE2B8]" /> Step-Up Corpus</span>
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-1 rounded bg-[#8FB0A2]" /> Cumulative Principal</span>
-            <span className="flex items-center gap-1.5"><span className="w-2.5 h-1 rounded bg-[#CBD5E1]" /> Flat SIP</span>
-          </div>
+        {/* Interactive Stacked Area Chart (includes inflation-adjusted Real Value line) */}
+        <div className={`rounded-2xl p-3.5 ${ui.surface}`}>
+          <SipAreaChart ui={ui} schedule={sim.schedule} hideBalances={hideBalances} />
         </div>
         <p className={`text-[11px] italic ${ui.muted}`}>
           Hypothetical projection only — market-linked returns are not guaranteed.
@@ -3310,12 +3394,18 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
           />
         </div>
 
+        <EmergencyRunwayGauge
+          ui={ui}
+          monthsCovered={metrics.efMonthsCovered}
+          targetMonths={metrics.efTargetMonths}
+        />
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
           {efTargets.map((t) => (
             <div key={t.months} className={`p-4 rounded-2xl border ${Number(data.profile.emergencyTargetMonths) === t.months ? 'border-[#F2B134]' : ui.border} ${ui.surface}`}>
               <div className="flex justify-between items-baseline">
                 <span className="text-xs font-extrabold">{t.months}-Month Target</span>
-                <span className="text-xs font-bold text-[#F2B134]">{t.pct.toFixed(0)}%</span>
+                <span className={`text-xs font-bold ${ui.amberText}`}>{t.pct.toFixed(0)}%</span>
               </div>
               <p className="text-base font-extrabold mt-1">{formatINR(t.target, hideBalances)}</p>
               <div className={`h-1.5 rounded-full overflow-hidden my-2 ${ui.isDark ? 'bg-[#0E2B21]' : 'bg-white'}`}>
@@ -3375,7 +3465,7 @@ function GoalsEfSubTab({ ui, data, setData, metrics, hideBalances, updateProfile
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F2B134]/15 text-[#F2B134]">{g.priority}</span>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.amberBadge}`}>{g.priority}</span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ui.surface}`}>{horizon.label}</span>
                     </div>
                     <h3 className="text-base font-extrabold mt-1">{g.name}</h3>
@@ -3592,66 +3682,82 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
   }, [data.chatHistory, loading]);
 
   const handleConfirmAction = (key, payload) => {
-    if (!payload || !payload.type) return;
-    if (payload.type === 'add_transaction' && Number(payload.amount) > 0) {
+    if (!payload || !payload.type) {
+      showToast('Invalid AI action — nothing saved', 'error');
+      return;
+    }
+    let saved = false;
+    const amt = Number(payload.amount);
+    const targetAmt = Number(payload.targetAmount);
+
+    if (payload.type === 'add_transaction' && Number.isFinite(amt) && amt > 0) {
+      const safeType = ['expense', 'income', 'investment'].includes(payload.txType) ? payload.txType : 'expense';
+      const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(payload.date || '') ? payload.date : getCurrentDateStr();
       setData((prev) => ({
         ...prev,
         transactions: [
           {
             id: `tx_${Date.now()}`,
-            type: payload.txType || 'expense',
-            category: payload.category || 'Miscellaneous',
-            amount: Number(payload.amount),
-            paymentMethod: payload.paymentMethod || 'UPI',
-            date: payload.date || getCurrentDateStr(),
-            note: payload.note || 'Added via Minty AI',
+            type: safeType,
+            category: typeof payload.category === 'string' && payload.category.trim() ? payload.category.trim().slice(0, 40) : 'Miscellaneous',
+            amount: amt,
+            paymentMethod: PAYMENT_METHODS.includes(payload.paymentMethod) ? payload.paymentMethod : 'UPI',
+            date: safeDate,
+            note: typeof payload.note === 'string' ? payload.note.slice(0, 120) : 'Added via Minty AI',
             isEssential: false
           },
           ...prev.transactions
         ]
       }));
+      saved = true;
       showToast('Transaction saved');
-    } else if (payload.type === 'add_goal' && payload.name && Number(payload.targetAmount) > 0) {
+    } else if (payload.type === 'add_goal' && typeof payload.name === 'string' && payload.name.trim() && Number.isFinite(targetAmt) && targetAmt > 0) {
       setData((prev) => ({
         ...prev,
         goals: [
           ...prev.goals,
           {
             id: `goal_${Date.now()}`,
-            name: payload.name,
-            targetAmount: Number(payload.targetAmount),
-            savedAmount: Number(payload.savedAmount || 0),
-            targetDate: payload.targetDate || '',
-            priority: payload.priority || 'Medium'
+            name: payload.name.trim().slice(0, 60),
+            targetAmount: targetAmt,
+            savedAmount: Number.isFinite(Number(payload.savedAmount)) ? Math.max(0, Number(payload.savedAmount)) : 0,
+            targetDate: /^\d{4}-\d{2}-\d{2}$/.test(payload.targetDate || '') ? payload.targetDate : '',
+            priority: ['High', 'Medium', 'Low'].includes(payload.priority) ? payload.priority : 'Medium'
           }
         ]
       }));
+      saved = true;
       showToast('Goal saved');
     }
-    setActionStatuses((s) => ({ ...s, [key]: 'saved' }));
+
+    if (saved) {
+      setActionStatuses((s) => ({ ...s, [key]: 'saved' }));
+    } else {
+      showToast('Could not save this action — check the amount or details', 'error');
+    }
   };
 
-  const buildOfflineReply = (q) => {
+  const buildOfflineReply = (q, noteText) => {
     const numMatch = q.match(/₹?\s*([\d,]{3,})/);
     const cost = numMatch ? Number(numMatch[1].replace(/,/g, '')) : 0;
     const lines = [
-      `### Offline Snapshot (${formatMonthLabel(selectedMonth)})`,
-      `- **Safe to spend:** ${formatINR(metrics.safeToSpend)}`,
-      `- **Monthly Surplus:** ${formatINR(metrics.monthSurplus)} | **Savings Rate:** ${metrics.savingsRate.toFixed(1)}%`,
-      `- **Emergency Fund:** ${formatINR(metrics.accessibleEmergencyCash)} (${metrics.efMonthsCovered.toFixed(1)} months covered vs ${metrics.efTargetMonths}-mo target)`
+      `### Local Snapshot (${formatMonthLabel(selectedMonth)})`,
+      `- **Safe to spend:** ${formatINR(metrics.safeToSpend, hideBalances)}`,
+      `- **Monthly Surplus:** ${formatINR(metrics.monthSurplus, hideBalances)} | **Savings Rate:** ${metrics.savingsRate.toFixed(1)}%`,
+      `- **Emergency Fund:** ${formatINR(metrics.accessibleEmergencyCash, hideBalances)} (${metrics.efMonthsCovered.toFixed(1)} months covered vs ${metrics.efTargetMonths}-mo target)`
     ];
     if (cost > 0) {
       const afterBuy = metrics.accessibleEmergencyCash - cost;
       lines.push(
         '',
         `### Affordability Check for ${formatINR(cost)}`,
-        `- Buying outright leaves **${formatINR(afterBuy)}** in accessible cash.`,
+        `- Buying outright leaves **${formatINR(afterBuy, hideBalances)}** in accessible cash.`,
         afterBuy < metrics.monthlyEssentialAvg * 3
-          ? `- **Caution:** This would dip below a 3-month emergency buffer (${formatINR(metrics.monthlyEssentialAvg * 3)}). Consider saving monthly into a short-term goal instead.`
+          ? `- **Caution:** This would dip below a 3-month emergency buffer (${formatINR(metrics.monthlyEssentialAvg * 3, hideBalances)}). Consider saving monthly into a short-term goal instead.`
           : `- **Feasible:** You remain above a 3-month emergency buffer after this purchase.`
       );
     }
-    lines.push('', '*Offline mode is active — turn it off for live AI analysis & Google Search grounding.*');
+    lines.push('', `*${noteText || 'Offline mode is on — turn it off for live AI analysis & web search.'}*`);
     return lines.join('\n');
   };
 
@@ -3662,11 +3768,11 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
 
     const userMsg = { role: 'user', content: text, ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) };
     const updatedHistory = [...(data.chatHistory || []), userMsg];
-    setData((prev) => ({ ...prev, chatHistory: updatedHistory }));
+    setData((prev) => ({ ...prev, chatHistory: [...(prev.chatHistory || []), userMsg] }));
 
     if (offlineMode) {
       const reply = { role: 'assistant', content: buildOfflineReply(text), ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }), offline: true };
-      setData((prev) => ({ ...prev, chatHistory: [...updatedHistory, reply] }));
+      setData((prev) => ({ ...prev, chatHistory: [...(prev.chatHistory || []), reply] }));
       return;
     }
 
@@ -3677,11 +3783,10 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         'Always format currency in INR (₹) using Indian comma grouping, show the math behind your answer, and never fabricate live NAVs or returns.',
         'Distinguish historical performance from hypothetical projections. Never recommend equity mutual funds for goals under 3 years.',
         'If the user asks to log a transaction or create a goal, NEVER assume it is saved—include a fenced ```minty-action JSON block with {"type":"add_goal"|"add_transaction","summary":"...","name":"...","targetAmount":0} so the user can confirm.',
-        'When comparing 2-4 numeric values, you may include a ```minty-chart JSON block with {"title":"...","items":[{"label":"...","value":1000,"color":"mint"|"marigold"|"forest"|"coral"}]}.',
+        'When comparing 2-4 numeric values, you may include a ```minty-chart JSON block with {"title":"...","unit":"inr"|"pct"|"months"|"num","items":[{"label":"...","value":1000,"color":"mint"|"marigold"|"forest"|"coral"}]}.',
         shareContext ? `User local financial snapshot (shared with permission): ${JSON.stringify(contextSnapshot)}` : 'User chose not to share portfolio numbers; answer using general Indian personal finance principles.'
       ].join('\n');
 
-      // Send full multi-turn conversation history (last 12 turns) for follow-up memory
       const contents = updatedHistory.slice(-12).map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }]
@@ -3693,13 +3798,13 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         webSearch
       });
 
-      if (fnErr || !json) throw new Error(fnErr || 'Edge Function unavailable');
+      if (fnErr || !json) throw new Error(fnErr || 'Minty AI could not connect.');
       const candidate = json.candidates?.[0];
-      const replyText = candidate?.content?.parts?.map((p) => p.text).filter(Boolean).join('\n') || buildOfflineReply(text);
+      const replyText = candidate?.content?.parts?.map((p) => p.text).filter(Boolean).join('\n') || buildOfflineReply(text, 'Live reply was empty — showing local estimate.');
       const chunks = candidate?.groundingMetadata?.groundingChunks || [];
       const sources = chunks
         .map((c) => c.web)
-        .filter((w) => w && w.uri)
+        .filter((w) => w && typeof w.uri === 'string' && /^https?:\/\//i.test(w.uri))
         .slice(0, 4);
 
       const aiMsg = {
@@ -3709,15 +3814,16 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
         searched: webSearch && sources.length > 0,
         ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
       };
-      setData((prev) => ({ ...prev, chatHistory: [...updatedHistory, aiMsg] }));
-    } catch {
+      setData((prev) => ({ ...prev, chatHistory: [...(prev.chatHistory || []), aiMsg] }));
+    } catch (err) {
+      const reason = err?.message || 'Could not reach live Minty AI right now — showing local estimate.';
       const fallback = {
         role: 'assistant',
-        content: `${buildOfflineReply(text)}\n\n*Live AI endpoint unavailable right now — showing local calculation instead.*`,
+        content: buildOfflineReply(text, reason),
         ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
         offline: true
       };
-      setData((prev) => ({ ...prev, chatHistory: [...updatedHistory, fallback] }));
+      setData((prev) => ({ ...prev, chatHistory: [...(prev.chatHistory || []), fallback] }));
     } finally {
       setLoading(false);
     }
@@ -3731,7 +3837,7 @@ function MintyAiView({ ui, data, setData, metrics, selectedMonth, hideBalances, 
   ];
 
   return (
-    <div className={`rounded-3xl overflow-hidden flex flex-col h-[calc(100vh-11.5rem)] min-h-[480px] ${ui.card}`}>
+    <div className={`rounded-3xl overflow-hidden flex flex-col h-[calc(100dvh-11.5rem)] min-h-[460px] ${ui.card}`}>
       {/* Controls Header */}
       <div className={`px-4 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${ui.border}`}>
         <div className="flex items-center gap-2">
@@ -4044,12 +4150,17 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm">
-      <div className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl animate-minty-sheet max-h-[92vh] flex flex-col overflow-hidden ${ui.card}`}>
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label={editingTx ? 'Edit Entry' : 'Add Entry'}
+    >
+      <div className={`w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl animate-minty-sheet max-h-[92dvh] flex flex-col overflow-hidden ${ui.card}`}>
         {/* Sticky Header */}
         <div className={`flex items-center justify-between px-6 pt-5 pb-3 border-b shrink-0 ${ui.border}`}>
-          <h3 className="text-base font-extrabold">{editingTx ? 'Edit Entry' : '3-Tap Quick Entry'}</h3>
-          <button onClick={onClose} className={`p-1.5 rounded-full ${ui.surface}`} aria-label="Close">
+          <h3 className="text-base font-extrabold">{editingTx ? 'Edit Entry' : 'Add Entry'}</h3>
+          <button onClick={onClose} className={`p-2 rounded-full ${ui.surface}`} aria-label="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -4097,7 +4208,8 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
             <div className="flex items-baseline justify-between gap-2">
               <input
                 type="text"
-                inputMode="decimal"
+                inputMode={calcOpen ? 'none' : 'decimal'}
+                readOnly={calcOpen}
                 value={expr}
                 onChange={(e) => setExpr(e.target.value.replace(/[^0-9.+\-×÷*/%−]/g, ''))}
                 onKeyDown={handleAmountKeyDown}
@@ -4267,7 +4379,7 @@ function QuickAddSheet({ ui, categories, editingTx, defaultDate, onAddCategory, 
         </form>
 
         {/* Sticky Footer */}
-        <div className={`px-6 py-3.5 border-t shrink-0 ${ui.border}`}>
+        <div className={`px-6 py-3.5 border-t shrink-0 minty-safe-bottom ${ui.border}`}>
           <button
             type="submit"
             form="minty-quick-entry-form"
@@ -4291,6 +4403,7 @@ function SettingsModal({
   setData,
   selectedMonth,
   updateProfile,
+  onResetLocal,
   authUser,
   syncStatus,
   lastSyncedAt,
@@ -4305,10 +4418,17 @@ function SettingsModal({
   const [newPin, setNewPin] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const csvCell = (val) => {
+    let s = String(val ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
   const exportJson = async () => {
+    const safeBackup = stripLocalOnlyFields(data);
     const ok = await exportTextFile(
       `Minty_Backup_${getCurrentDateStr()}.json`,
-      JSON.stringify(data, null, 2),
+      JSON.stringify(safeBackup, null, 2),
       'application/json'
     );
     showToast(ok ? 'JSON backup exported' : 'Could not export backup', ok ? 'success' : 'error');
@@ -4317,7 +4437,7 @@ function SettingsModal({
   const exportCsv = async (scope) => {
     const list = scope === 'month' ? data.transactions.filter((t) => (t.date || '').slice(0, 7) === selectedMonth) : data.transactions;
     const headers = ['Date', 'Type', 'Category', 'Amount_INR', 'PaymentMethod', 'Note'];
-    const rows = list.map((t) => [t.date, t.type, `"${t.category}"`, t.amount, `"${t.paymentMethod || ''}"`, `"${(t.note || '').replace(/"/g, '""')}"`]);
+    const rows = list.map((t) => [csvCell(t.date), csvCell(t.type), csvCell(t.category), Number(t.amount) || 0, csvCell(t.paymentMethod || ''), csvCell(t.note || '')]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const ok = await exportTextFile(
       `Minty_Transactions_${scope === 'month' ? selectedMonth : 'All'}.csv`,
@@ -4335,7 +4455,10 @@ function SettingsModal({
       try {
         const parsed = JSON.parse(ev.target.result);
         if (parsed && parsed.profile && Array.isArray(parsed.transactions)) {
-          setData({ ...getEmptyState(), ...parsed, profile: { ...getEmptyState().profile, ...parsed.profile, onboarded: true } });
+          setData((prev) => ({
+            ...mergeCloudWithLocalLock(parsed, prev, getEmptyState()),
+            profile: { ...mergeCloudWithLocalLock(parsed, prev, getEmptyState()).profile, onboarded: true }
+          }));
           showToast(`Restored ${parsed.transactions.length} transactions`);
         } else {
           showToast('Invalid Minty backup file', 'error');
@@ -4366,7 +4489,12 @@ function SettingsModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+    >
       <div className={`w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-minty-sheet ${ui.card}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -4442,7 +4570,7 @@ function SettingsModal({
           <div className={`p-4 rounded-2xl space-y-3 animate-minty-fade ${ui.surface}`}>
             <div>
               <p className="text-xs font-extrabold flex items-center gap-1.5"><Lock className="w-3.5 h-3.5 text-[#F2B134]" /> App Lock (4-Digit PIN)</p>
-              <p className={`text-[11px] mt-1 ${ui.muted}`}>Stored per device so mobile and desktop stay independent. Android uses BiometricPrompt automatically.</p>
+              <p className={`text-[11px] mt-1 ${ui.muted}`}>Stored per device so mobile and desktop stay independent. Supports fingerprint or face unlock on Android.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <input
@@ -4488,10 +4616,10 @@ function SettingsModal({
                 <div className="flex gap-1.5">
                   <button
                     onClick={() => {
-                      setData(getEmptyState());
+                      onResetLocal();
                       setConfirmReset(false);
                       onClose();
-                      showToast('Workspace reset');
+                      showToast('Local data cleared (cloud backup untouched)');
                     }}
                     className="px-3 py-2 rounded-xl text-xs font-bold bg-[#B94A48] text-white"
                   >

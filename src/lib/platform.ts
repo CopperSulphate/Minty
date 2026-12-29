@@ -2,11 +2,6 @@ import { Capacitor } from '@capacitor/core';
 
 export const isNativePlatform = () => Capacitor.isNativePlatform();
 
-/**
- * Exports a JSON or CSV file cleanly on both desktop browsers and Android.
- * On Android WebView, blob <a download> often fails silently — so we write to
- * the app cache via @capacitor/filesystem and open the native Android share sheet.
- */
 export async function exportTextFile(filename: string, content: string, mimeType: string): Promise<boolean> {
   if (isNativePlatform()) {
     try {
@@ -34,7 +29,6 @@ export async function exportTextFile(filename: string, content: string, mimeType
     }
   }
 
-  // Desktop / mobile web fallback
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -47,10 +41,6 @@ export async function exportTextFile(filename: string, content: string, mimeType
   return true;
 }
 
-/**
- * Attempts native Android BiometricPrompt (fingerprint / face unlock) when
- * running in Capacitor, falling back to browser WebAuthn on desktop/web.
- */
 export async function tryBiometricUnlock(reason = 'Unlock Minty to view your finances'): Promise<{ ok: boolean; message?: string }> {
   if (isNativePlatform()) {
     try {
@@ -71,7 +61,7 @@ export async function tryBiometricUnlock(reason = 'Unlock Minty to view your fin
   }
 
   if (typeof window === 'undefined' || !window.PublicKeyCredential) {
-    return { ok: false, message: 'Biometric unlock is not supported in this browser. Use your PIN.' };
+    return { ok: false, message: 'Biometric unlock is not available in this browser. Use your PIN.' };
   }
 
   try {
@@ -84,9 +74,6 @@ export async function tryBiometricUnlock(reason = 'Unlock Minty to view your fin
   }
 }
 
-/**
- * Light haptic feedback on Android actions (safe no-op on desktop browsers).
- */
 export async function triggerHaptic(type: 'light' | 'medium' = 'light') {
   if (!isNativePlatform()) return;
   try {
@@ -97,23 +84,17 @@ export async function triggerHaptic(type: 'light' | 'medium' = 'light') {
   }
 }
 
-/**
- * Syncs Android StatusBar style/background with Minty's light/dark theme.
- */
 export async function updateNativeStatusBar(isDark: boolean) {
   if (!isNativePlatform()) return;
   try {
     const { StatusBar, Style } = await import('@capacitor/status-bar');
-    await StatusBar.setBackgroundColor({ color: isDark ? '#071913' : '#0F3D2E' });
-    await StatusBar.setStyle({ style: Style.Dark });
+    await StatusBar.setBackgroundColor({ color: isDark ? '#071913' : '#F6F8F3' });
+    await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light });
   } catch {
     // ignore
   }
 }
 
-/**
- * Registers Android hardware back button handling and hides splash screen.
- */
 export async function initNativeShell(onBackPressed: () => boolean) {
   if (!isNativePlatform()) return () => {};
   try {
