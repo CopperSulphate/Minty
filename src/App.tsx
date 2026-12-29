@@ -1452,65 +1452,30 @@ export default function App() {
             })}
           </nav>
 
-          {/* Mobile Compact Month Switcher */}
-          <div className={`flex md:hidden items-center gap-0.5 px-1.5 py-1 rounded-full ${ui.surface}`}>
-            <button
-              onClick={() => setSelectedMonth((m) => shiftMonth(m, -1))}
-              className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
-              aria-label="Previous month"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-[11px] font-bold px-1.5 tabular-nums min-w-[68px] text-center">
-              {formatMonthLabel(selectedMonth)}
-            </span>
-            <button
-              onClick={() => setSelectedMonth((m) => shiftMonth(m, 1))}
-              className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
-              aria-label="Next month"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Right Controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={() => updateProfile({ hideBalances: !hideBalances })}
-              className={`p-2 rounded-full transition active:scale-95 ${ui.surface}`}
-              title={hideBalances ? 'Show balances' : 'Hide balances'}
-              aria-label="Toggle hide balances"
-            >
-              {hideBalances ? <EyeOff className="w-4 h-4 text-[#F2B134]" /> : <Eye className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={cycleTheme}
-              className={`p-2 rounded-full transition active:scale-95 ${ui.surface}`}
-              title={`Theme: ${themePref} (click to cycle)`}
-              aria-label="Cycle theme"
-            >
-              {themePref === 'light' ? <Sun className="w-4 h-4" /> : themePref === 'dark' ? <Moon className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={() => setSettingsOpen(true)}
-              className={`relative p-2 rounded-full transition active:scale-95 ${ui.surface}`}
-              title="Settings, Sync & Backup"
-              aria-label="Open settings"
-            >
-              <Settings className="w-4 h-4" />
-              {authUser && (
-                <span
-                  className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ${isDark ? 'ring-[#071913]' : 'ring-[#F6F8F3]'} ${
-                    syncStatus === 'syncing'
-                      ? 'bg-[#F2B134] animate-pulse'
-                      : syncStatus === 'error'
-                      ? 'bg-[#E37B75]'
-                      : 'bg-[#7EE2B8]'
-                  }`}
-                />
-              )}
-            </button>
-          </div>
+          {/* Right Control: Single Profile Avatar Button */}
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className={`relative w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-xs transition active:scale-95 shrink-0 border ${ui.border} ${
+              isDark ? 'bg-[#14382B] text-[#7EE2B8]' : 'bg-[#0F3D2E] text-[#7EE2B8]'
+            }`}
+            title="Profile & Settings"
+            aria-label="Open profile and settings"
+          >
+            {(data.profile.name || '').trim()
+              ? (data.profile.name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
+              : <Settings className="w-4 h-4" />}
+            {authUser && (
+              <span
+                className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ${isDark ? 'ring-[#071913]' : 'ring-[#F6F8F3]'} ${
+                  syncStatus === 'syncing'
+                    ? 'bg-[#F2B134] animate-pulse'
+                    : syncStatus === 'error'
+                    ? 'bg-[#E37B75]'
+                    : 'bg-[#7EE2B8]'
+                }`}
+              />
+            )}
+          </button>
         </div>
       </header>
 
@@ -1533,13 +1498,13 @@ export default function App() {
             </button>
           </div>
         )}
-        {/* Desktop Month Switcher Bar (for monthly tabs) */}
+        {/* Month Switcher Bar (mobile & desktop, clean row) */}
         {(activeTab === 'home' || activeTab === 'transactions') && (
-          <div className="hidden md:flex items-center justify-end mb-3">
+          <div className="flex items-center justify-end mb-3">
             <div className={`inline-flex items-center gap-1 px-2 py-1 rounded-full border ${ui.border} ${ui.card}`}>
               <button
                 onClick={() => setSelectedMonth((m) => shiftMonth(m, -1))}
-                className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
+                className="p-1.5 rounded-full hover:opacity-75 active:scale-95 transition"
                 aria-label="Previous month"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
@@ -1549,7 +1514,7 @@ export default function App() {
               </span>
               <button
                 onClick={() => setSelectedMonth((m) => shiftMonth(m, 1))}
-                className="p-1 rounded-full hover:opacity-75 active:scale-95 transition"
+                className="p-1.5 rounded-full hover:opacity-75 active:scale-95 transition"
                 aria-label="Next month"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1564,6 +1529,7 @@ export default function App() {
             metrics={metrics}
             selectedMonth={selectedMonth}
             hideBalances={hideBalances}
+            onToggleHideBalances={() => updateProfile({ hideBalances: !hideBalances })}
             onAdd={() => {
               setEditingTx(null);
               setAddOpen(true);
@@ -2055,7 +2021,7 @@ function AppLockScreen({ ui, pinHash, onUnlock }) {
 // ============================================================================
 // TAB 1: HOME (SAFE TO SPEND + NET WORTH VEIN + MONEY HEALTH)
 // ============================================================================
-function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNavigate }) {
+function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onToggleHideBalances, onAdd, onNavigate }) {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState(null);
 
@@ -2199,9 +2165,20 @@ function HomeView({ ui, data, metrics, selectedMonth, hideBalances, onAdd, onNav
             <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#A9D6C3]">
               Safe to spend until salary day
             </p>
-            <p className={`text-4xl sm:text-5xl font-extrabold tracking-tight mt-1.5 tabular-nums ${metrics.safeToSpend < 0 ? 'text-[#FF9E99]' : 'text-white'}`}>
-              {formatINR(metrics.safeToSpend, hideBalances)}
-            </p>
+            <div className="flex items-center gap-3 mt-1.5">
+              <p className={`text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums ${metrics.safeToSpend < 0 ? 'text-[#FF9E99]' : 'text-white'}`}>
+                {formatINR(metrics.safeToSpend, hideBalances)}
+              </p>
+              <button
+                type="button"
+                onClick={onToggleHideBalances}
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-[#A9D6C3] hover:text-white transition active:scale-95"
+                title={hideBalances ? 'Show balances' : 'Hide balances'}
+                aria-label={hideBalances ? 'Show balances' : 'Hide balances'}
+              >
+                {hideBalances ? <EyeOff className="w-4 h-4 text-[#F2B134]" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             <button
               onClick={() => setBreakdownOpen((v) => !v)}
               className="mt-2.5 inline-flex items-center gap-1 text-xs font-bold text-[#7EE2B8] hover:text-[#9BEBC9] transition"
@@ -4633,7 +4610,7 @@ function SettingsModal({
   showToast
 }) {
   const fileRef = useRef(null);
-  const [section, setSection] = useState('general');
+  const [section, setSection] = useState('menu');
   const [newPin, setNewPin] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -4700,48 +4677,188 @@ function SettingsModal({
     showToast('4-digit PIN enabled');
   };
 
-  const tabs = [
-    { id: 'general', label: 'General' },
-    { id: 'sync', label: 'Sync' },
-    { id: 'security', label: 'Security' },
-    { id: 'data', label: 'Data' }
+  const themePref = data.profile.theme || 'light';
+  const hideBalances = Boolean(data.profile.hideBalances);
+  const displayName = (data.profile.name || '').trim() || 'Minty Member';
+  const initials = (data.profile.name || '').trim()
+    ? (data.profile.name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
+    : 'M';
+
+  const sectionTitles = {
+    menu: 'Profile & Settings',
+    general: 'Preferences',
+    sync: 'Cloud Sync & AI',
+    security: 'Account & Security',
+    data: 'Data & Privacy'
+  };
+
+  const menuItems = [
+    {
+      id: 'security',
+      title: 'Account & Security',
+      subtitle: data.profile.appLockEnabled ? '4-digit PIN & biometrics ON' : 'Set up PIN & biometric lock',
+      icon: Lock
+    },
+    {
+      id: 'general',
+      title: 'Preferences',
+      subtitle: `Salary day ${data.profile.salaryDay || 1} · Bank balance & buffer`,
+      icon: Settings
+    },
+    {
+      id: 'sync',
+      title: 'Cloud Sync & AI',
+      subtitle: authUser ? `Synced as ${authUser.email}` : 'Google, GitHub, email & AI key',
+      icon: Sparkles
+    },
+    {
+      id: 'data',
+      title: 'Data & Privacy',
+      subtitle: 'Export JSON, CSV, restore & reset',
+      icon: ShieldCheck
+    }
   ];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Settings"
+      aria-label="Profile and Settings"
     >
-      <div className={`w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-minty-sheet ${ui.card}`}>
+      <div className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 space-y-4 animate-minty-sheet minty-safe-bottom ${ui.card}`}>
+        {/* Top Navigation Row */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <MintyLogo size={32} />
-            <h3 className="text-base font-extrabold">Settings</h3>
-          </div>
-          <button onClick={onClose} className={`p-2 rounded-full ${ui.surface}`} aria-label="Close settings"><X className="w-4 h-4" /></button>
+          <button
+            type="button"
+            onClick={() => (section === 'menu' ? onClose() : setSection('menu'))}
+            className={`inline-flex items-center gap-2 text-sm font-extrabold hover:opacity-80 transition`}
+          >
+            <ChevronLeft className="w-5 h-5" />
+            <span>{sectionTitles[section] || 'Profile & Settings'}</span>
+          </button>
+          {section === 'menu' ? (
+            <button
+              type="button"
+              onClick={() => setSection('general')}
+              className={`p-2 rounded-full ${ui.surface}`}
+              aria-label="Edit profile"
+            >
+              <Edit3 className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className={`p-2 rounded-full ${ui.surface}`}
+              aria-label="Close settings"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
-        {/* Calm Segmented Section Tabs */}
-        <div className={`grid grid-cols-4 gap-1 p-1 rounded-2xl ${ui.surface}`}>
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSection(t.id)}
-              className={`py-2 rounded-xl text-xs font-bold transition ${
-                section === t.id
-                  ? ui.isDark
-                    ? 'bg-[#0E2B21] text-[#7EE2B8] shadow-sm'
-                    : 'bg-white text-[#0F3D2E] shadow-sm'
-                  : ui.muted
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {/* Main Profile & Settings Menu */}
+        {section === 'menu' && (
+          <div className="space-y-4 animate-minty-fade">
+            {/* Profile Identity Card */}
+            <div className="flex items-center gap-3.5 px-1 py-1">
+              <div className={`w-14 h-14 rounded-full flex items-center justify-center text-lg font-extrabold shrink-0 ${
+                ui.isDark ? 'bg-[#14382B] text-[#7EE2B8]' : 'bg-[#0F3D2E] text-[#7EE2B8]'
+              }`}>
+                {initials}
+              </div>
+              <div className="min-w-0">
+                <p className="text-base font-extrabold truncate">{displayName}</p>
+                <p className={`text-xs truncate ${ui.muted}`}>
+                  {authUser ? authUser.email : 'Tap Preferences to personalize'}
+                </p>
+                <span className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  authUser ? 'bg-[#7EE2B8]/20 text-[#0F3D2E]' : ui.surface
+                } ${ui.isDark && authUser ? 'text-[#7EE2B8]' : ''}`}>
+                  {authUser ? 'Cloud Synced' : 'Minty'}
+                </span>
+              </div>
+            </div>
+
+            {/* App Theme Card */}
+            <div className={`p-3.5 rounded-2xl border space-y-2.5 ${ui.border} ${ui.surface}`}>
+              <p className="text-xs font-extrabold px-0.5">App Theme</p>
+              <div className={`grid grid-cols-3 gap-1.5 p-1 rounded-xl ${ui.isDark ? 'bg-[#0E2B21]' : 'bg-white/70'}`}>
+                {[
+                  { id: 'light', label: 'Light', icon: Sun },
+                  { id: 'dark', label: 'Dark', icon: Moon },
+                  { id: 'system', label: 'System', icon: Monitor }
+                ].map((t) => {
+                  const Icon = t.icon;
+                  const active = themePref === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => updateProfile({ theme: t.id })}
+                      className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                        active ? ui.cta : ui.muted
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" /> {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Grouped Preference Rows */}
+            <div className="space-y-2">
+              {/* Instant Privacy Toggle Row */}
+              <div className={`px-4 py-3.5 rounded-2xl border flex items-center justify-between gap-3 ${ui.border} ${ui.surface}`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  {hideBalances ? <EyeOff className="w-4 h-4 shrink-0 text-[#F2B134]" /> : <Eye className="w-4 h-4 shrink-0" />}
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold">Hide Balances</p>
+                    <p className={`text-[10px] ${ui.muted}`}>Mask amounts across all screens</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={hideBalances}
+                  onClick={() => updateProfile({ hideBalances: !hideBalances })}
+                  className={`w-11 h-6 rounded-full p-0.5 transition shrink-0 ${
+                    hideBalances ? 'bg-[#0F3D2E]' : ui.isDark ? 'bg-[#0E2B21]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                      hideBalances ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {menuItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    className={`w-full text-left px-4 py-3.5 rounded-2xl border flex items-center justify-between gap-3 transition active:scale-[0.99] ${ui.border} ${ui.surface} hover:opacity-90`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold">{item.title}</p>
+                        <p className={`text-[10px] truncate ${ui.muted}`}>{item.subtitle}</p>
+                      </div>
+                    </div>
+                    <ChevronRight className={`w-4 h-4 shrink-0 ${ui.muted}`} />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {section === 'general' && (
           <div className={`p-4 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-3 animate-minty-fade ${ui.surface}`}>
