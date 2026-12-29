@@ -1524,18 +1524,27 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Control: Single Profile Avatar Button */}
+          {/* Right Control: Single Profile & Preferences Button */}
           <button
             onClick={() => setSettingsOpen(true)}
-            className={`relative w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-xs transition active:scale-95 shrink-0 border ${ui.border} ${
-              isDark ? 'bg-[#14382B] text-[#7EE2B8]' : 'bg-[#0F3D2E] text-[#7EE2B8]'
+            className={`relative w-9 h-9 rounded-full flex items-center justify-center font-extrabold text-xs transition active:scale-95 shrink-0 border ${ui.border} ${
+              isDark
+                ? 'bg-[#14382B] text-[#7EE2B8] hover:bg-[#194737]'
+                : 'bg-[#ECF2E8] text-[#0F3D2E] hover:bg-[#E1ECE0]'
             }`}
             title="Profile & Settings"
             aria-label="Open profile and settings"
           >
             {(data.profile.name || '').trim()
               ? (data.profile.name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
-              : <Settings className="w-4 h-4" />}
+              : (
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <line x1="4" y1="8" x2="20" y2="8" />
+                  <circle cx="9" cy="8" r="2" fill="currentColor" />
+                  <line x1="4" y1="16" x2="20" y2="16" />
+                  <circle cx="15" cy="16" r="2" fill="currentColor" />
+                </svg>
+              )}
             {authUser && (
               <span
                 aria-label={`Sync status: ${syncStatus}`}
