@@ -548,9 +548,8 @@ function MintyLogo({ size = 36, className = '' }) {
 // FLUID ANIMATIONS & MANROPE FONT STYLE BLOCK
 // ============================================================================
 function MintyStyles({ isDark = false }) {
-  const sbTrack = isDark ? '#0A241C' : '#EDF2EA';
-  const sbThumb = isDark ? '#235340' : '#B8D4C5';
-  const sbThumbHover = isDark ? '#7EE2B8' : '#0F3D2E';
+  const sbThumb = isDark ? 'rgba(126, 226, 184, 0.22)' : 'rgba(15, 61, 46, 0.18)';
+  const sbThumbHover = isDark ? 'rgba(126, 226, 184, 0.45)' : 'rgba(15, 61, 46, 0.36)';
   const sliderTrack = isDark ? '#14382B' : '#DCE7DB';
   const sliderThumb = isDark ? '#7EE2B8' : '#0F3D2E';
   const sliderThumbRing = isDark ? 'rgba(126, 226, 184, 0.28)' : 'rgba(15, 61, 46, 0.22)';
@@ -563,23 +562,21 @@ function MintyStyles({ isDark = false }) {
         font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
       }
 
-      /* Theme-Matched Ultra-Thin Scrollbars */
+      /* Calm, Minimal Overlay-Style Scrollbars */
       * {
         scrollbar-width: thin;
-        scrollbar-color: ${sbThumb} ${sbTrack};
+        scrollbar-color: ${sbThumb} transparent;
       }
       *::-webkit-scrollbar {
         width: 5px;
         height: 5px;
       }
       *::-webkit-scrollbar-track {
-        background: ${sbTrack};
-        border-radius: 9999px;
+        background: transparent;
       }
       *::-webkit-scrollbar-thumb {
         background: ${sbThumb};
         border-radius: 9999px;
-        transition: background 0.2s ease;
       }
       *::-webkit-scrollbar-thumb:hover {
         background: ${sbThumbHover};
@@ -588,6 +585,18 @@ function MintyStyles({ isDark = false }) {
         display: none;
         width: 0;
         height: 0;
+      }
+      .minty-modal-scroll {
+        scrollbar-width: thin;
+        scrollbar-color: ${sbThumb} transparent;
+        overscroll-behavior: contain;
+      }
+      .minty-modal-scroll::-webkit-scrollbar {
+        width: 4px;
+      }
+      .minty-modal-scroll::-webkit-scrollbar-track {
+        background: transparent;
+        margin: 4px 0 12px 0;
       }
 
       /* Theme-Matched Range Sliders */
@@ -5432,9 +5441,9 @@ function SettingsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 space-y-4 animate-minty-sheet minty-safe-bottom ${ui.card}`}>
-        {/* Top Navigation Row */}
-        <div className="flex items-center justify-between">
+      <div className={`w-full sm:max-w-md max-h-[88dvh] flex flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl animate-minty-sheet ${ui.card}`}>
+        {/* Pinned Top Navigation Row */}
+        <div className={`px-5 sm:px-6 pt-5 sm:pt-6 pb-3 flex items-center justify-between shrink-0 border-b ${ui.border}`}>
           <button
             type="button"
             onClick={() => (section === 'menu' ? onClose() : setSection('menu'))}
@@ -5452,6 +5461,9 @@ function SettingsModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Inner Scrollable Content (cleanly clipped inside rounded corners) */}
+        <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4 minty-safe-bottom minty-modal-scroll">
 
         {/* Main Profile & Settings Menu */}
         {section === 'menu' && (
@@ -5722,6 +5734,7 @@ function SettingsModal({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

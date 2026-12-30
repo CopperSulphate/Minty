@@ -260,18 +260,6 @@ export function SipBacktestPanel({
               See how multiple stocks, ETFs, or mutual funds would have performed together with monthly SIPs
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
-            {([1, 3, 5] as Array<1 | 3 | 5>).map((yr) => (
-              <button
-                key={yr}
-                type="button"
-                onClick={() => setYears(yr)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition ${years === yr ? ui.cta : ui.surface}`}
-              >
-                {yr}Y
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* Search & Add multiple stocks/funds */}
@@ -464,28 +452,42 @@ export function SipBacktestPanel({
 
           {/* Unified Multi-Line Chart Card */}
           <div className={`rounded-3xl p-5 sm:p-6 space-y-3 ${ui.card}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div>
                 <h3 className="text-sm font-extrabold">Combined &amp; Individual Growth Timeline ({years}Y)</h3>
                 <p className={`text-[11px] ${ui.muted}`}>
                   Drag or hover across the chart to inspect exact values on any date · Tap pills to show/hide lines
                 </p>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setChartMode('value')}
-                  className={`px-3 py-1 rounded-full text-[11px] font-bold ${chartMode === 'value' ? ui.cta : ui.surface}`}
-                >
-                  ₹ Value
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChartMode('pct')}
-                  className={`px-3 py-1 rounded-full text-[11px] font-bold ${chartMode === 'pct' ? ui.cta : ui.surface}`}
-                >
-                  % Return
-                </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className={`inline-flex p-0.5 rounded-full ${ui.surface}`}>
+                  {([1, 3, 5] as Array<1 | 3 | 5>).map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => setYears(yr)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${years === yr ? ui.cta : ui.muted}`}
+                    >
+                      {yr}Y
+                    </button>
+                  ))}
+                </div>
+                <div className={`inline-flex p-0.5 rounded-full ${ui.surface}`}>
+                  <button
+                    type="button"
+                    onClick={() => setChartMode('value')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${chartMode === 'value' ? ui.cta : ui.muted}`}
+                  >
+                    ₹ Value
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartMode('pct')}
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${chartMode === 'pct' ? ui.cta : ui.muted}`}
+                  >
+                    % Return
+                  </button>
+                </div>
               </div>
             </div>
 

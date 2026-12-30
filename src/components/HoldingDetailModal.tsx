@@ -308,7 +308,7 @@ export function HoldingDetailModal({
       aria-label={`${holding.name} details`}
     >
       <div
-        className={`w-full sm:max-w-2xl max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xl ${ui.card}`}
+        className={`w-full sm:max-w-2xl max-h-[90dvh] overflow-y-auto minty-modal-scroll rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xl ${ui.card}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
